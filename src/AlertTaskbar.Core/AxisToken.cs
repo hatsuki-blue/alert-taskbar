@@ -26,6 +26,12 @@ public static class AxisToken
             ? DateTimeOffset.FromUnixTimeSeconds((long)seconds)
             : null;
 
+    /// <summary>
+    /// 緊急地震速報のチャンネル (eew) が選ばれているとみられるか。中身の形は公開されていないので、名前が出てくるかだけを見る。
+    /// false でも、選ばれていないとは言い切れない。
+    /// </summary>
+    public static bool MentionsEew(string token) => ReadPayload(token)?.GetRawText().Contains("eew", StringComparison.OrdinalIgnoreCase) == true;
+
     private static JsonElement? ReadPayload(string token)
     {
         if (token.Split('.') is not [_, var body, _]) return null;
