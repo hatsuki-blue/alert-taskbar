@@ -3,16 +3,15 @@
 
 使い方:
     pip install shapely pdfplumber
-    python tools/build_coast_data.py <tsunami.json> <names.json> <tsunami_shichouson.pdf> \
+    python tools/build_coast_data.py <tsunami.json> <tsunami_shichouson.pdf> \
         src/AlertTaskbar.Core/Data/areas.json src/AlertTaskbar.Core/Data/coasts.json
 
 入力:
   tsunami.json             https://www.jma.go.jp/bosai/common/const/geojson/tsunami.json (気象庁ホームページ)
-  names.json               npm "open_quake_sim" の public/geojson/jma_tsunami_forecast_areas.json
-                           (気象庁「津波予報区」GISデータを加工したもの)。予報区のコードと名前の対応だけを使う
   tsunami_shichouson.pdf   気象庁「津波予報区に対応する沿岸の市町村対応表」
                            https://www.jma.go.jp/jma/kishou/know/jishin/joho/tsunami-yohoku.html
 
+海岸線には予報区の番号しか書かれていないので、対応表の市町村に一番近い海岸線を探して、名前を決める。
 海に面した市町村は、気象庁の対応表のとおりにする。対応表は市の単位なので、政令指定都市の区だけは海岸までの距離で選ぶ。
 海に面していない市区町村には、津波がさかのぼることもあるので、近くの予報区までの距離を載せる。
 """
@@ -20,6 +19,7 @@ import json
 import math
 import re
 import sys
+from collections import Counter
 
 import pdfplumber
 from shapely import affinity
@@ -80,15 +80,24 @@ def resolve(city, pref, region, municipalities):
     return [m for m in in_pref if city.startswith(m["city"])]
 
 
-def main(coasts_path, names_path, table_path, areas_path, output_path):
+def name_coasts(table, distances):
+    """予報区の番号ごとに、海岸線が一番近い市町村の、対応表での予報区を数えて名前を決める。"""
+    votes = {}
+    for area, found, _ in table:
+        for m in found:
+            near = distances[m["pref"] + m["name"]]
+            votes.setdefault(min(near, key=near.get), Counter())[area] += 1
+    names = {code: v.most_common(1)[0][0] for code, v in votes.items()}
+    if set(names) != set(near) or sorted(names.values()) != sorted({area for area, _, _ in table}):
+        sys.exit(f"予報区の名前が決まりません: {names}")
+    return names
+
+
+def main(coasts_path, table_path, areas_path, output_path):
     with open(coasts_path, encoding="utf-8") as f:
         features = json.load(f)["features"]
-    with open(names_path, encoding="utf-8") as f:
-        names = {x["properties"]["code"]: x["properties"]["name"] for x in json.load(f)["features"]}
     with open(areas_path, encoding="utf-8") as f:
         municipalities = json.load(f)["municipalities"]
-    if unknown := {x["properties"]["code"] for x in features} ^ set(names):
-        sys.exit(f"名前と海岸線の対応が取れない予報区があります: {unknown}")
     coasts = sorted((x["properties"]["code"], MultiLineString(x["geometry"]["coordinates"])) for x in features)
 
     distances = {}
@@ -100,17 +109,21 @@ def main(coasts_path, names_path, table_path, areas_path, output_path):
             return affinity.scale(shape, KM_PER_DEGREE * shrink, KM_PER_DEGREE, origin=(0, 0))
 
         land = flatten(unary_union([Polygon(decode(r)).buffer(0) for r in m["rings"]]))
-        distances[m["pref"] + m["name"]] = {names[code]: round(land.distance(flatten(line)), 1) for code, line in coasts}
+        distances[m["pref"] + m["name"]] = {code: round(land.distance(flatten(line)), 1) for code, line in coasts}
 
-    seaside, listed = {}, set()
+    table = []
     for area, pref, region, city, note in read_official_table(table_path):
         if city in OUT_OF_SCOPE:
             continue
-        if area not in names.values():
-            sys.exit(f"知らない予報区があります: {area}")
         if not (found := resolve(city, pref, region, municipalities)):
             sys.exit(f"市町村が見つかりません: {pref} {city}")
-        listed.update((pref, m["city"]) for m in found)
+        table.append((area, found, note))
+    names = name_coasts(table, distances)
+    distances = {key: {names[code]: d for code, d in near.items()} for key, near in distances.items()}
+
+    seaside, listed = {}, set()
+    for area, found, note in table:
+        listed.update((m["pref"], m["city"]) for m in found)
         for m in found:
             key = m["pref"] + m["name"]
             if m["ward"]:
@@ -142,6 +155,6 @@ def main(coasts_path, names_path, table_path, areas_path, output_path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 6:
+    if len(sys.argv) != 5:
         sys.exit(__doc__)
     main(*sys.argv[1:])
