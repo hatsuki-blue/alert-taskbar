@@ -16,7 +16,9 @@ internal sealed class TrayApp : ApplicationContext
     private readonly IReadOnlyList<Func<FeedClient>> _feedFactories;
     private readonly TimeProvider _time = TimeProvider.System;
     private readonly QuakeMonitor _monitor;
-    private readonly TaskbarStrip _strip = new(AreaCatalog.Default);
+    private readonly TaskbarStrip _strip;
+    /// <summary>メニューの持ち主にする見えないウィンドウ。持ち主を前面にしておかないと、メニューの外を押しても閉じない。</summary>
+    private readonly NativeWindow _menuOwner = new();
     private readonly AlertPopup _popup;
     private readonly QuakeListForm _list;
     private readonly NotifyIcon _tray;
@@ -37,14 +39,16 @@ internal sealed class TrayApp : ApplicationContext
     public TrayApp(IReadOnlyList<Func<FeedClient>> feedFactories)
     {
         _feedFactories = feedFactories;
-        _ui = SynchronizationContext.Current ?? throw new InvalidOperationException("UIスレッドで作成してください");
+        SynchronizationContext.SetSynchronizationContext(_ui = new WindowsFormsSynchronizationContext());
+        _strip = new TaskbarStrip(AreaCatalog.Default, _ui);
         _monitor = new QuakeMonitor(AreaCatalog.Default, _time);
+        _menuOwner.CreateHandle(new CreateParams());
         _popup = new AlertPopup(_monitor, _time, () => _strip.PlacedBounds);
         _list = new QuakeListForm(_monitor);
 
         _tray = new NotifyIcon();
         _tray.MouseClick += (_, e) => OnClick(e.Button, Cursor.Position);
-        _strip.MouseClick += (_, e) => OnClick(e.Button, new Point(Cursor.Position.X, _strip.PlacedBounds?.Top ?? Cursor.Position.Y));
+        _strip.Clicked += button => OnClick(button, new Point(Cursor.Position.X, _strip.PlacedBounds?.Top ?? Cursor.Position.Y));
 
         _strip.Moved += placement =>
         {
@@ -89,7 +93,7 @@ internal sealed class TrayApp : ApplicationContext
         _monitor.NotifyScale = _settings.NotifyScale;
         _monitor.NotifyAllEew = _settings.NotifyAllEew;
         _monitor.NotifyForecast = _settings.NotifyForecast;
-        _strip.Configure(_settings.Placement, _settings.StripSize, _settings.StripMapZoom);
+        _strip.Configure(_settings.Placement, _settings.StripSize, _settings.StripMapZoom, _settings.StripHost);
         OnMonitorChanged();
     }
 
@@ -322,7 +326,7 @@ internal sealed class TrayApp : ApplicationContext
         _strip.KeepOrder = true;
         try
         {
-            PopupMenu.Show(_strip.Handle, bottom,
+            PopupMenu.Show(_strip.MenuOwner is not 0 and var owner ? owner : _menuOwner.Handle, bottom,
             [
                 new("最近の地震", ShowList),
                 // 画面はメニューの処理が終わってから開く
@@ -450,6 +454,7 @@ internal sealed class TrayApp : ApplicationContext
         _popup.Dispose();
         _list.Dispose();
         _strip.Dispose();
+        _menuOwner.DestroyHandle();
         base.ExitThreadCore();
     }
 }
