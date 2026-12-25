@@ -85,7 +85,7 @@ dotnet test tests/AlertTaskbar.Tests
 dotnet publish src/AlertTaskbar -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=embedded -o publish
 ```
 
-`publish/AlertTaskbar.exe` ができます。接続先は `--ws`、`--api`、`--wolfx-ws`、`--wolfx-api`、`--jma`、`--axis` で変更できます（動作確認用）。
+`publish/AlertTaskbar.exe` ができます。配るときは、一緒にできる `LICENSE.txt` と `THIRD-PARTY-NOTICES.txt` も ZIP に入れてください。接続先は `--ws`、`--api`、`--wolfx-ws`、`--wolfx-api`、`--jma`、`--axis` で変更できます（動作確認用）。
 
 | 場所 | 内容 |
 | --- | --- |
@@ -104,3 +104,9 @@ dotnet publish src/AlertTaskbar -c Release -r win-x64 --self-contained -p:Publis
 - 市区町村の境界: 国土交通省 [国土数値情報 行政区域データ 2025年版](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）を、[japan-choropleth](https://www.npmjs.com/package/japan-choropleth) 経由で取得して加工
 - 地震情報の区域: 気象庁「地震情報／細分区域」GIS データを、[open_quake_sim](https://www.npmjs.com/package/open_quake_sim) 経由で取得して加工
 - テスト用の過去の電文: Wolfx Project が開発・テスト用に公開しているもの、P2P地震情報と気象庁ホームページから取得したもの
+
+## ライセンス
+
+このアプリのコードは [MIT License](LICENSE) で公開しています。コピー、改変、配布は自由です。
+
+組み込んでいる .NET などの部品と地図のデータは MIT License の対象ではなく、それぞれの条件に従います。詳しくは [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) をご覧ください。

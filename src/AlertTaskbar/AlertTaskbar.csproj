@@ -17,4 +17,9 @@
   <ItemGroup>
     <ProjectReference Include="../AlertTaskbar.Core/AlertTaskbar.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- 組み込んだ部品の著作権表示は、配布物に付けることが条件になっている -->
+    <None Include="../../LICENSE" Link="LICENSE.txt" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="../../THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
 </Project>
