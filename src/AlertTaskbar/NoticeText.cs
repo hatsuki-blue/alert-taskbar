@@ -54,12 +54,14 @@ internal static class NoticeText
     public static readonly Color SpecialColor = Color.FromArgb(0x8A, 0x4B, 0x00);
     private static readonly Color QuietColor = Color.FromArgb(0x4A, 0x4F, 0x57);
 
-    /// <summary>第1波の到達予想。</summary>
+    /// <summary>第1波の到達予想。予想時刻を過ぎても津波は続くので、過ぎたことが分かるようにする。</summary>
     private static (string Caption, string Value)? Arrival(TsunamiArea area) =>
         area.IsImmediate ? ("津波の到達", "すぐ")
         : area.HasArrived ? ("津波の到達", "到達")
-        : area.ArrivalTime is { } time ? ("第1波の予想", Time(time))
+        : area.ArrivalTime is { } time ? (IsPast(time) ? "予想時刻を過ぎた" : "第1波の予想", Time(time))
         : null;
+
+    private static bool IsPast(DateTimeOffset time) => time < DateTimeOffset.UtcNow;
 
     /// <summary>今日でなければ日付も付けた時刻。</summary>
     private static string Time(DateTimeOffset time)
@@ -76,7 +78,7 @@ internal static class NoticeText
     {
         var arrival = Arrival(local);
         var height = local.Height.Length > 0 ? $" 予想{local.Height}" : "";
-        var line2 = isStale ? "受信が途切れています 最新の情報を確認してください"
+        var line2 = isStale ? "受信が途切れています。テレビなどで確認を"
             : !hasMap && arrival is { } a ? $"{a.Caption}{(a.Value.Contains(':') ? " " : ": ")}{a.Value} {local.Name}"
             : local.Name + height;
         return new StripContent(Intensity.Unknown,
@@ -115,7 +117,7 @@ internal static class NoticeText
         if (change == TsunamiChange.Lifted)
             // ほかの地域の発表が続いていても、続報で「解除」の内容が差し替わらないよう、別の種類にする
             return new PopupNotice(TsunamiKey + "-lifted", "津波警報・注意報の解除", note, QuietColor, null, "",
-                "近くの海岸への発表は解除されました", "", "海面の変動がしばらく続くことがあります", "",
+                report.InEffect.Count > 0 ? "近くの海岸への発表は解除されました" : "発表はすべて解除されました", "", "海面の変動がしばらく続くことがあります", "",
                 Map(tsunami, home), "", tsunami.IsDrill, LiftedTime);
 
         var local = tsunami.IsLocalInEffect ? tsunami.Local : null;
@@ -129,6 +131,7 @@ internal static class NoticeText
             {
                 { Value: "すぐ" } => "ただちに津波が来るおそれ",
                 { Value: "到達" } => "津波が到達したとみられます",
+                { } a when IsPast(area.ArrivalTime!.Value) => $"第1波の予想時刻（{a.Value}）を過ぎました",
                 { } a => $"第1波の到達予想 {a.Value}",
                 null => "到達予想時刻は不明",
             },

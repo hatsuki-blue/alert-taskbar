@@ -113,7 +113,8 @@ public static class WolfxParser
 
     private static Hypocenter ParseHypocenter(JsonElement h, double? magnitude) => new(MessageParser.Text(h, "name"),
         MessageParser.Number(h, "latitude"), MessageParser.Number(h, "longitude"),
-        MessageParser.Number(h, "depth") is { } depth and >= 0 and < 1000 ? (int)depth : null, magnitude is >= 0 ? magnitude : null);
+        MessageParser.Number(h, "depth") is { } depth and >= 0 and < Hypocenter.DepthLimit ? (int)depth : null,
+        magnitude is >= 0 and < Hypocenter.MagnitudeLimit ? magnitude : null);
 
     /// <summary>観測点ごとの震度。都道府県・区域・市区町村は、それぞれの一覧の何番目かで結び付いている。</summary>
     private static IReadOnlyList<ObservedPoint> ParsePoints(JsonElement observation)
@@ -149,7 +150,7 @@ public static class WolfxParser
         // 規模と深さは、不明のとき 0 になる
         var magnitude = MessageParser.Number(root, "Magnitude") ?? MessageParser.Number(root, "Magunitude");
         return new Hypocenter(MessageParser.Text(root, "Hypocenter"), Within("Latitude", 90), Within("Longitude", 180),
-            MessageParser.Number(root, "Depth") is { } d and > 0 ? (int)d : null, magnitude is > 0 ? magnitude : null);
+            MessageParser.Number(root, "Depth") is { } d and > 0 and < Hypocenter.DepthLimit ? (int)d : null, magnitude is > 0 and < Hypocenter.MagnitudeLimit ? magnitude : null);
     }
 
     private static EewArea ParseArea(JsonElement area, DateTimeOffset issuedAt)
@@ -165,7 +166,8 @@ public static class WolfxParser
         var arrival = note.Contains("既に到達") ? EewArrival.Arrived
             : note.Contains("予測なし") || note.Contains("PLUM") || time is null ? EewArrival.NoEstimate
             : EewArrival.Expected;
-        return new EewArea("", MessageParser.Text(area, "Chiiki"), from, to, arrival, arrival == EewArrival.Expected ? time : null);
+        return new EewArea("", MessageParser.Text(area, "Chiiki"), from, to, arrival, arrival == EewArrival.Expected ? time : null)
+            { IsWarned = MessageParser.Text(area, "Type") == "警報" };
     }
 
     /// <summary>時分秒だけの時刻 (HHMMSS) に、発表時刻に最も近くなる日付を補う。</summary>

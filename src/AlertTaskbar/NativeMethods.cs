@@ -64,6 +64,20 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll")]
     public static partial uint GetDpiForWindow(nint hwnd);
 
+    [LibraryImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SystemParametersInfo(uint action, uint parameter, out int value, uint flags);
+
+    /// <summary>Windows の設定の「アニメーション効果」がオンか。</summary>
+    public static bool IsAnimationEnabled
+    {
+        get
+        {
+            const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
+            return !SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, out var isEnabled, 0) || isEnabled != 0;
+        }
+    }
+
     [LibraryImport("user32.dll", EntryPoint = "WindowFromPoint")]
     private static partial nint WindowFromPointNative(PAIR point);
 

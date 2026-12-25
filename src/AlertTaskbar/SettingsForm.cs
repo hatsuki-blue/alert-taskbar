@@ -97,7 +97,7 @@ internal sealed class SettingsForm : Form
         var axis = new Button { Text = "緊急地震速報の配信元を追加（AXIS）…", AutoSize = true, Padding = new Padding(6, 3, 6, 3) };
         axis.Click += (_, _) => AxisRequested?.Invoke();
         var notifications = CreateGroup("通知",
-            CreateRow(CreateLabel("現在地が"), _scale, CreateLabel("のとき地震情報を通知する")),
+            CreateRow(CreateLabel("現在地が"), _scale, CreateLabel("のとき通知する")),
             _quakePopup,
             _eewPopup,
             _tsunamiPopup,
@@ -106,10 +106,9 @@ internal sealed class SettingsForm : Form
             _forecast,
             _felt,
             _sound,
-            CreateNote("現在地に震度4以上の予想が出たときと、近くの海岸に津波警報・注意報が出たときは、震度の設定に関係なく通知します。\n" +
-                       "通知しない情報も、タスクバーには表示します。\n" +
-                       "ポップアップを出さないときも、タスクバーの表示と通知音は変わりません。\n" +
-                       "音を止めるときは「通知音を鳴らす」を外してください。Windows の音量ミキサーでこのアプリだけ音を消しても、次に鳴らすときに元に戻します。"),
+            CreateNote("震度4以上の予想と、近くの海岸への津波警報・注意報は、震度の設定に関係なく通知します。\n" +
+                       "通知しない情報も、タスクバーには表示します。ポップアップを切っても、通知音は鳴ります。\n" +
+                       "音を止めるには「通知音を鳴らす」を外してください。音量ミキサーで消しても、次に鳴らすときに元に戻します。"),
             axis);
         layout.Controls.Add(notifications, 1, 0);
         layout.SetRowSpan(notifications, 2);

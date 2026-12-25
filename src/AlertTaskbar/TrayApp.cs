@@ -51,8 +51,13 @@ internal sealed class TrayApp : ApplicationContext
     private SettingsForm? _settingsForm;
     private (string Text, int Scale, TsunamiGrade Tsunami, bool Offline)? _iconState;
     private bool _isRefreshQueued;
-    /// <summary>最後に音を鳴らした緊急地震速報と、そのときの予想震度。</summary>
-    private (string EventId, int Scale) _sounded = ("", Intensity.Unknown);
+    /// <summary>緊急地震速報ごとの、最後に音を鳴らしたときの強さ。</summary>
+    private readonly Dictionary<string, int> _sounded = [];
+    /// <summary>緊急地震速報や津波の表示中に届いて、まだ見せていない臨時情報。</summary>
+    private SpecialReport? _pendingSpecial;
+    /// <summary>地震情報の主な経路 (P2P地震情報) が切れているか。</summary>
+    private bool _isMainFeedDown;
+    private long _feedsStartedAt, _lastTickAt;
 
     /// <param name="axisApiUri">AXIS の接続先。利用者がトークンを登録したときだけ使う。</param>
     public TrayApp(IReadOnlyList<Func<QuakeMonitor, FeedClient>> feedFactories, Uri axisApiUri)
@@ -63,11 +68,13 @@ internal sealed class TrayApp : ApplicationContext
         _monitor = new QuakeMonitor(AreaCatalog.Default, _time);
         _notices = new NoticeMonitor(CoastCatalog.Default, _time);
         _menuOwner.CreateHandle(new CreateParams());
-        _popup = new AlertPopup(_monitor, _time, () => _strip.PlacedBounds);
+        _popup = new AlertPopup(_monitor, _time, () => _strip.PlacedBounds, () => _list is { Visible: true } list ? list.Bounds : null);
         _list = new QuakeListForm(_monitor, CreateBanners);
 
         _tray = new NotifyIcon();
         _tray.MouseClick += (_, e) => OnClick(e.Button, Cursor.Position);
+        // 2回目を押した時点で一覧は閉じているので、ダブルクリックでも開いたままになるようにする
+        _tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) Open(); };
         _strip.Clicked += button => OnClick(button, new Point(Cursor.Position.X, _strip.PlacedBounds?.Top ?? Cursor.Position.Y));
 
         _strip.Moved += placement =>
@@ -76,8 +83,14 @@ internal sealed class TrayApp : ApplicationContext
             _settingsForm?.SelectDraggedPosition();
         };
         _strip.ZoomChanged += zoom => UpdateSettings(_settings with { StripMapZoom = zoom });
-        _list.QuakeSelected += quake => _popup.ShowDetail(quake, _list.Bounds);
-        _list.VisibleChanged += (_, _) => { if (!_list.Visible) _popup.CloseDetail(); };
+        _list.QuakeSelected += quake => { if (!_popup.ShowDetail(quake)) _list.ClearSelection(); };
+        _list.VisibleChanged += (_, _) =>
+        {
+            if (!_list.Visible) _popup.CloseDetail();
+            // 警報などを出している間に一覧を開け閉めしたら、重ならない位置に移す
+            if (_popup.Visible) _popup.Arrange();
+        };
+        _popup.DetailDismissed += _list.ClearSelection;
 
         _monitor.EewAlert += OnEewAlert;
         _monitor.QuakeAlert += OnQuakeAlert;
@@ -85,7 +98,11 @@ internal sealed class TrayApp : ApplicationContext
         _notices.TsunamiAlert += OnTsunamiAlert;
         _notices.SpecialAlert += OnSpecialAlert;
         _notices.Changed += OnMonitorChanged;
-        _clock.Tick += (_, _) => UpdateDisplay();
+        _clock.Tick += (_, _) =>
+        {
+            DetectResume();
+            UpdateDisplay();
+        };
         _drill.Tick += (_, _) => OnDrillTick();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
@@ -98,9 +115,25 @@ internal sealed class TrayApp : ApplicationContext
         KeepStartupPathCurrent();
         ApplySettings();
         StartFeeds();
+        _lastTickAt = _time.GetTimestamp();
         _clock.Start();
-        if (_monitor.Home is null) _ui.Post(_ => ShowSettings(), null);
-        else _ui.Post(_ => _popup.Prepare(), null);
+        if (_monitor.Home is { } home) _ui.Post(_ => Prepare(home), null);
+        else _ui.Post(_ => ShowSettings(), null);
+    }
+
+    /// <summary>最初の警報の表示が描画の準備で遅れないよう、起動時に見えないところで一度描いておく。</summary>
+    private void Prepare(Municipality home)
+    {
+        var now = _time.GetUtcNow();
+        var area = new EewArea(home.Pref, home.Area, 45, 50, EewArrival.Expected, now.AddSeconds(20)) { IsWarned = true };
+        var eew = new EewStatus(new EewReport("", now, "", 1, now, false, false, now.AddSeconds(-10), new Hypocenter(" ", home.Lat, home.Lon, 10, 5), [area]),
+            area, IsDrill: true, _time.GetTimestamp());
+        var coast = _notices.Coasts.SeasideOf(home).FirstOrDefault() ?? _notices.Coasts.Coasts.First().Name;
+        var warned = new TsunamiArea(coast, TsunamiGrade.Warning, "3m", now.AddMinutes(20), "");
+        var tsunami = new TsunamiStatus(new TsunamiReport("", now, now, [warned]), warned, IsDrill: true);
+        _strip.Prepare(NoticeText.Strip(tsunami, warned, home, _strip.HasMap, isStale: false));
+        _strip.Prepare(ComposeEew(eew));
+        _popup.Prepare(eew, NoticeText.Popup(tsunami, TsunamiChange.Raised, home));
     }
 
     /// <summary>自動起動を設定したあとに exe を移動しても、次回から新しい場所で起動するようにする。</summary>
@@ -108,7 +141,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         try
         {
-            if (AppSettings.RunAtStartup) AppSettings.RunAtStartup = true;
+            if (!AppSettings.IsRunningFromTemporaryFolder && AppSettings.RunAtStartup) AppSettings.RunAtStartup = true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -134,6 +167,7 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>すべての配信元につなぐ。どれかが止まっても、ほかで補う。</summary>
     private void StartFeeds()
     {
+        _feedsStartedAt = _time.GetTimestamp();
         _feed.Cancel();
         var stop = _feed = new CancellationTokenSource();
         _clients.Clear();
@@ -150,20 +184,29 @@ internal sealed class TrayApp : ApplicationContext
                 foreach (var message in messages) _notices.Handle(message);
             }, null);
             client.StateChanged += state => _ui.Post(_ => { if (!stop.IsCancellationRequested) OnFeedState(client.Source, state); }, null);
-            _ = Task.Run(async () =>
+            _ = Task.Run(() => KeepRunningAsync(client, stop.Token));
+        }
+    }
+
+    /// <summary>止められるまで受信を続ける。想定していないエラーで受信が終わっても、気づかれないまま止まらないように再開する。</summary>
+    private static async Task KeepRunningAsync(FeedClient client, CancellationToken stop)
+    {
+        using var _ = client;
+        while (!stop.IsCancellationRequested)
+        {
+            try
             {
-                using (client)
-                {
-                    try
-                    {
-                        await client.RunAsync(stop.Token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // 終了・再接続のための停止
-                    }
-                }
-            });
+                await client.RunAsync(stop);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                // 終了・再接続のための停止
+            }
+            catch (Exception e)
+            {
+                ErrorLog.Write(e);
+                await Task.Delay(TimeSpan.FromSeconds(5), stop).ContinueWith(_ => { });
+            }
         }
     }
 
@@ -182,7 +225,8 @@ internal sealed class TrayApp : ApplicationContext
         client.TokenRefreshed += renewed => _ui.Post(_ => { if (!stop.IsCancellationRequested) UpdateSettings(_settings with { AxisToken = renewed }); }, null);
         client.TokenFailed += problem => _ui.Post(_ =>
         {
-            if (stop.IsCancellationRequested) return;
+            // スリープから復帰するたびに、同じことを知らせない
+            if (stop.IsCancellationRequested || _axisProblem == problem) return;
             _axisProblem = problem;
             _tray.ShowBalloonTip(15000, Program.AppName, AxisStatus() + "\nほかの配信元では、これまでどおり受信しています。", ToolTipIcon.Warning);
         }, null);
@@ -222,11 +266,24 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (state == FeedState.Connected) _offlineSince.Remove(source);
         else _offlineSince.TryAdd(source, _time.GetTimestamp());
-        // 地震情報の主な経路が切れたら、つながるまでの間の分をほかの経路で早めに補う
-        if (source == FeedSource.P2pQuake && state == FeedState.Disconnected)
+        switch (source, state)
         {
-            Client<WolfxClient>()?.RequestQuakes();
-            Client<JmaClient>()?.Hurry();
+            case (FeedSource.P2pQuake, FeedState.Connected):
+                _isMainFeedDown = false;
+                break;
+            case (FeedSource.P2pQuake, FeedState.Disconnected) when !_isMainFeedDown:
+                // 地震情報の主な経路が切れたら、つながるまでの間の分をほかの経路で早めに補う。つなぎ直しに失敗するたびには繰り返さない
+                _isMainFeedDown = true;
+                Client<WolfxClient>()?.RequestQuakes();
+                Client<JmaClient>()?.Hurry();
+                break;
+            case (FeedSource.Wolfx, FeedState.Connected) when _isMainFeedDown:
+                // 予備の経路も切れていた間の分
+                Client<WolfxClient>()?.RequestQuakes();
+                break;
+            case (FeedSource.Axis, FeedState.Connected):
+                _axisProblem = null;
+                break;
         }
         UpdateDisplay();
     }
@@ -240,8 +297,24 @@ internal sealed class TrayApp : ApplicationContext
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
-        // スリープ中に切れた接続の検出を待たず、復帰したらすぐつなぎ直す
-        if (e.Mode == PowerModes.Resume) _ui.Post(_ => StartFeeds(), null);
+        if (e.Mode == PowerModes.Resume) _ui.Post(_ => OnResumed(), null);
+    }
+
+    /// <summary>
+    /// 1秒ごとの更新が長く止まっていたら、スリープから復帰したとみなす。モダンスタンバイのノートPCなどでは、復帰の知らせが届かないことがある。
+    /// </summary>
+    private void DetectResume()
+    {
+        var gap = _time.GetElapsedTime(_lastTickAt);
+        _lastTickAt = _time.GetTimestamp();
+        if (gap > TimeSpan.FromSeconds(10)) OnResumed();
+    }
+
+    /// <summary>スリープ中に切れた接続の検出を待たず、すぐつなぎ直す。</summary>
+    private void OnResumed()
+    {
+        // 復帰の知らせと更新の空白の両方で気づいたときに、2回はつなぎ直さない
+        if (_time.GetElapsedTime(_feedsStartedAt) > TimeSpan.FromSeconds(5)) StartFeeds();
     }
 
     /// <summary>Wi-Fi の切り替えなどで接続が使えなくなったことに、応答が途絶えるのを待たずに対応する。別のスレッドから呼ばれる。</summary>
@@ -255,24 +328,35 @@ internal sealed class TrayApp : ApplicationContext
 
     private void OnEewAlert(EewStatus eew, bool isFirst)
     {
+        EndDrillFor(eew.IsDrill);
         if (_settings.ShowEewPopup) _popup.ShowEew(eew, isFirst);
         if (eew.Report.IsCancelled || !_settings.PlaySound) return;
-        // 続報のたびには鳴らさず、初回・警報への切り替わり・予想震度が上がったときだけ鳴らす
+        // 続報のたびには鳴らさず、初回・警報への切り替わり・予想が強まったときだけ鳴らす
         var eventId = eew.Report.EventId;
-        if (!isFirst && eventId == _sounded.EventId && eew.PeakScale <= _sounded.Scale) return;
-        _sounded = (eventId, eew.PeakScale);
-        if (eew.Report.IsWarning || eew.Local is not null) AlertSound.PlayEew();
+        if (!isFirst && _sounded.TryGetValue(eventId, out var level) && eew.AlertLevel <= level) return;
+        if (_sounded.Count > 50) _sounded.Clear();
+        _sounded[eventId] = eew.AlertLevel;
+        // 現在地に強い揺れの予想がなければ、ほかの地域の警報も知らせる設定のとき以外は、控えめな音にする
+        if (eew.IsLocalStrong || (eew.Report.IsWarning && _settings.NotifyAllEew)) AlertSound.PlayEew();
         else AlertSound.PlayQuake();
+    }
+
+    /// <summary>訓練の途中で本物の情報が届いたら、紛らわしくないように訓練を終える。</summary>
+    private void EndDrillFor(bool isDrill)
+    {
+        if (!isDrill) StopDrill();
     }
 
     private void OnQuakeAlert(QuakeRecord quake, LocalIntensity local)
     {
+        EndDrillFor(quake.IsDrill);
         if (_settings.ShowQuakePopup) _popup.ShowQuake(quake);
         if (_settings.PlaySound) AlertSound.PlayQuake();
     }
 
     private void OnTsunamiAlert(TsunamiStatus tsunami, TsunamiChange change)
     {
+        EndDrillFor(tsunami.IsDrill);
         if (_settings.ShowTsunamiPopup) _popup.ShowNotice(NoticeText.Popup(tsunami, change, _monitor.Home));
         if (change != TsunamiChange.Raised || !_settings.PlaySound) return;
         if (tsunami.Local is { Grade: >= TsunamiGrade.Warning }) AlertSound.PlayTsunami();
@@ -282,11 +366,18 @@ internal sealed class TrayApp : ApplicationContext
     private void OnSpecialAlert(SpecialReport special)
     {
         if (_settings.SeenSpecials.Contains(special.Key)) return;
+        _pendingSpecial = special;
+        if (_settings is { ShowSpecialPopup: true, PlaySound: true }) AlertSound.PlayQuake();
+        ShowPendingSpecial();
+    }
+
+    /// <summary>まだ見せていない臨時情報を出す。起きている地震や津波の表示は隠さず、終わるのを待つ (その間は一覧の見出しで知らせる)。</summary>
+    private void ShowPendingSpecial()
+    {
+        if (_pendingSpecial is not { } special || _monitor.ActiveEew is not null || _notices.Tsunami is { IsLocalInEffect: true }) return;
+        _pendingSpecial = null;
         UpdateSettings(_settings with { SeenSpecials = [.. _settings.SeenSpecials.TakeLast(9), special.Key] });
-        if (!_settings.ShowSpecialPopup) return;
-        // 起きている地震や津波の表示を隠さない。その間は一覧の見出しで知らせる
-        if (_monitor.ActiveEew is null && _notices.Tsunami is not { IsLocalInEffect: true }) _popup.ShowNotice(NoticeText.Popup(special));
-        if (_settings.PlaySound) AlertSound.PlayQuake();
+        if (_settings.ShowSpecialPopup && _notices.Specials.Contains(special)) _popup.ShowNotice(NoticeText.Popup(special));
     }
 
     /// <summary>一覧の上に並べる、発表中の津波と臨時情報。</summary>
@@ -295,9 +386,9 @@ internal sealed class TrayApp : ApplicationContext
         var banners = new List<QuakeListForm.Banner>();
         if (_notices.Tsunami is { } tsunami)
             banners.Add(new(NoticeText.Banner(tsunami), NoticeText.HeaderColor(tsunami.IsLocalInEffect ? tsunami.Local!.Grade : tsunami.Report.Grade),
-                () => _popup.ShowNotice(NoticeText.Popup(tsunami, null, _monitor.Home), _list.Bounds)));
+                () => _popup.ShowNotice(NoticeText.Popup(tsunami, null, _monitor.Home), isDetail: true)));
         banners.AddRange(_notices.Specials.Select(special => new QuakeListForm.Banner(NoticeText.Banner(special), NoticeText.SpecialColor,
-            () => _popup.ShowNotice(NoticeText.Popup(special), _list.Bounds))));
+            () => _popup.ShowNotice(NoticeText.Popup(special), isDetail: true))));
         return banners;
     }
 
@@ -312,7 +403,6 @@ internal sealed class TrayApp : ApplicationContext
         {
             _isRefreshQueued = false;
             if (_list.Visible) _list.Reload();
-            if (_notices.Tsunami is { } tsunami) _popup.UpdateNotice(NoticeText.Popup(tsunami, null, _monitor.Home));
             _popup.RefreshContent();
             UpdateDisplay();
         }, null);
@@ -322,6 +412,8 @@ internal sealed class TrayApp : ApplicationContext
 
     private void UpdateDisplay()
     {
+        ShowPendingSpecial();
+        if (_notices.Tsunami is { } tsunami) _popup.UpdateNotice(NoticeText.Popup(tsunami, null, _monitor.Home));
         _strip.SetContent(ComposeStrip());
         UpdateTrayIcon();
         // 秒読みの間だけ細かく更新し、普段は負荷を抑える
@@ -332,7 +424,7 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>
     /// 帯に出す緊急地震速報。近くの海岸に津波警報・注意報が出ている間は、現在地がこれから揺れるとき以外は津波を優先する。
     /// </summary>
-    private EewStatus? ShownEew => _monitor.ActiveEew is { } eew && (_notices.Tsunami is not { IsLocalInEffect: true } || eew.IsUrgent(_time)) ? eew : null;
+    private EewStatus? ShownEew => _monitor.ActiveEew is { } eew && (_notices.Tsunami is not { IsLocalInEffect: true } || eew.IsUrgent(_monitor.Home, _time)) ? eew : null;
 
     private StripContent ComposeStrip()
     {
@@ -340,8 +432,8 @@ internal sealed class TrayApp : ApplicationContext
         var latest = _monitor.Records.FirstOrDefault();
         var isOffline = IsEewOffline;
         if (_monitor.Home is { } here && _notices.Tsunami is { IsLocalInEffect: true } tsunami &&
-            // 津波の発表の後に別の地震で揺れたら、少しの間はその震度を出す
-            !(latest is not null && latest.OccurredAt > tsunami.Report.IssuedAt && _time.GetUtcNow() - latest.OccurredAt < NewQuakeTime &&
+            // 津波の発表の後に別の地震で揺れたら、少しの間はその震度を出す。PCの時計が遅れていても、津波を隠し続けないようにする
+            !(latest is not null && latest.OccurredAt > tsunami.Report.IssuedAt && (_time.GetUtcNow() - latest.OccurredAt).Duration() < NewQuakeTime &&
               latest.LocalIntensityAt(here, _monitor.Catalog) is not null))
             return NoticeText.Strip(tsunami, tsunami.Local!, here, _strip.HasMap, isStale: IsQuakeOffline);
 
@@ -408,7 +500,7 @@ internal sealed class TrayApp : ApplicationContext
             ? ("震源まで", $"{Geo.DistanceKm(source, home.Location):#,0}km")
             : report.IsWarning ? ("現在地は", "対象外") : ("震源は", "推定中");
         return report.IsWarning
-            ? new StripContent(eew.MaxScale, EewText.Title(eew), $"{line2} 現在地は対象外", IsWarning: true, Side: side, Map: map)
+            ? new StripContent(eew.MaxScale, EewText.Title(eew), $"{line2} {(_strip.HasMap ? "現在地は" : "")}対象外", IsWarning: true, Side: side, Map: map)
             : new StripContent(eew.MaxScale, $"{EewText.Title(eew)}{report.SerialText}", $"{line2} 最大{Intensity.Label(eew.MaxScale)}", Side: side, Map: map);
     }
 
@@ -498,11 +590,14 @@ internal sealed class TrayApp : ApplicationContext
         {
             PopupMenu.Show(_strip.MenuOwner is not 0 and var owner ? owner : _menuOwner.Handle, bottom,
             [
-                new("最近の地震", ShowList),
+                // 押し間違えて警報の音が鳴らないよう、訓練は、よく使う項目やポインタから離れた一番上に置く。
                 // 画面はメニューの処理が終わってから開く
-                new("現在地と通知の設定…", () => _ui.Post(_ => ShowSettings(), null)),
                 new(_drill.Enabled ? "訓練を最初からやり直す" : "訓練表示（動作確認）", () => _ui.Post(_ => StartDrill(), null)),
+                PopupMenu.Item.Separator,
+                new("最近の地震", ShowList),
                 new("強震モニタを開く（ブラウザ）", OpenKyoshinMonitor),
+                PopupMenu.Item.Separator,
+                new("現在地と通知の設定…", () => _ui.Post(_ => ShowSettings(), null)),
                 PopupMenu.Item.Separator,
                 .. SettingsForm.SizeNames.Select(n => new PopupMenu.Item($"大きさ: {n.Name}", () => ChangeSize(n.Size), n.Size == _settings.StripSize)),
                 PopupMenu.Item.Separator,
@@ -533,8 +628,14 @@ internal sealed class TrayApp : ApplicationContext
 
     private void OnPrimaryClick()
     {
+        // 通知アイコンを押すと、その時点で一覧は前面でなくなって閉じている
+        if (_list.Visible) _list.Hide();
+        else if (!_list.WasJustDismissed) Open();
+    }
+
+    private void Open()
+    {
         if (_monitor.Home is null) ShowSettings();
-        else if (_list.Visible) _list.Hide();
         else ShowList();
     }
 
@@ -592,6 +693,10 @@ internal sealed class TrayApp : ApplicationContext
             MessageBox.Show($"設定を保存できませんでした。次回の起動時には元の設定に戻ります。\n{e.Message}",
                 Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+        if (runAtStartup && AppSettings.IsRunningFromTemporaryFolder)
+            MessageBox.Show("ZIP の中から直接起動しているようです。このままでは、次の Windows の起動時に自動で始まりません。\n\n" +
+                            "ZIP を右クリックして「すべて展開」を選び、取り出した AlertTaskbar.exe を起動してください。",
+                Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void ChangeSize(StripSize size)

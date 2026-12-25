@@ -9,6 +9,9 @@ namespace AlertTaskbar.Core;
 /// <param name="IssuedAt">発表時刻 (秒まで)。P2P地震情報の発表時刻と同じ値になる。</param>
 public sealed record JmaEntry(string Path, string Title, DateTimeOffset IssuedAt, DateTimeOffset OccurredAt, bool IsCancelled, Hypocenter Hypocenter, int MaxScale)
 {
+    /// <summary>前の発表を訂正するものか。</summary>
+    public bool IsCorrection { get; init; }
+
     public QuakeReportType? QuakeType => JmaParser.QuakeTypeOf(Title);
 
     public SpecialKind? SpecialKind => JmaParser.SpecialKindOf(Path);
@@ -51,7 +54,7 @@ public static partial class JmaParser
             entries.Add(new JmaEntry(path, MessageParser.Text(e, "ttl"), issuedAt, MessageParser.IsoTime(e, "at") ?? issuedAt,
                 MessageParser.Text(e, "ift") == "取消",
                 ParseHypocenter(MessageParser.Text(e, "anm"), MessageParser.Text(e, "cod"), MessageParser.Number(e, "mag")),
-                Intensity.Parse(MessageParser.Text(e, "maxi"))));
+                Intensity.Parse(MessageParser.Text(e, "maxi"))) { IsCorrection = MessageParser.Text(e, "ift") == "訂正" });
         }
         return entries;
     }
@@ -65,9 +68,9 @@ public static partial class JmaParser
         {
             double Value(int group) => double.Parse(m.Groups[group].ValueSpan, CultureInfo.InvariantCulture);
             if (Math.Abs(Value(1)) <= 90 && Math.Abs(Value(2)) <= 180) (latitude, longitude) = (Value(1), Value(2));
-            if (m.Groups[3].Success && Math.Abs(Value(3)) <= 1_000_000) depth = (int)Math.Abs(Value(3) / 1000);
+            if (m.Groups[3].Success && Math.Abs(Value(3) / 1000) < Hypocenter.DepthLimit) depth = (int)Math.Abs(Value(3) / 1000);
         }
-        return new Hypocenter(name, latitude, longitude, depth, magnitude is >= 0 ? magnitude : null);
+        return new Hypocenter(name, latitude, longitude, depth, magnitude is >= 0 and < Hypocenter.MagnitudeLimit ? magnitude : null);
     }
 
     /// <summary>地震情報のくわしい内容 (観測点ごとの震度と、津波の有無)。</summary>
@@ -92,7 +95,7 @@ public static partial class JmaParser
         }
         return new QuakeReport("jma-" + entry.Path, entry.IssuedAt, type, entry.IssuedAt, entry.OccurredAt, entry.Hypocenter, entry.MaxScale,
             ParseTsunamiComment(MessageParser.Text(MessageParser.Child(MessageParser.Child(body, "Comments"), "ForecastComment"), "Code")),
-            [.. points.Where(p => p.Scale > 0)]);
+            [.. points.Where(p => p.Scale > 0)]) { IsCorrection = entry.IsCorrection };
     }
 
     /// <summary>気象庁の定型文の番号を、P2P地震情報と同じ表し方にする。</summary>

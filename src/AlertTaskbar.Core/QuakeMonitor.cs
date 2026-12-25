@@ -23,11 +23,11 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
 
     public AreaCatalog Catalog => catalog;
     public Municipality? Home { get; set; }
-    /// <summary>登録地点がこの震度以上のとき地震情報を通知する。</summary>
+    /// <summary>登録地点の震度がこれ以上のとき通知する。緊急地震速報で震度4以上が予想されたときは、これより弱くても通知する。</summary>
     public int NotifyScale { get; set; } = 30;
     /// <summary>登録地点が対象外でも、緊急地震速報の警報なら通知する。</summary>
     public bool NotifyAllEew { get; set; }
-    /// <summary>登録地点に強い揺れの予想がない、緊急地震速報の予報も通知する。</summary>
+    /// <summary>登録地点に揺れの予想が出ていない、緊急地震速報の予報も通知する。</summary>
     public bool NotifyForecast { get; set; }
 
     /// <summary>新しい順。</summary>
@@ -48,11 +48,16 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
 
     /// <summary>
     /// 現在表示すべき緊急地震速報。複数の地震の速報が重なったら、登録地点に影響するもの、警報、予報の順に選ぶ。
+    /// 登録地点に影響するものどうしなら、続報のたびに入れ替わらないよう、これから揺れる中で最も強いものにする。
     /// </summary>
     public EewStatus? ActiveEew => _eews.Values.Where(IsActive).Select(e => e.Status)
-        .OrderByDescending(Priority).ThenByDescending(e => e.ReceivedTimestamp).FirstOrDefault();
+        .OrderByDescending(Priority).ThenByDescending(e => e.IsUrgent(Home, time)).ThenByDescending(e => e.Local?.PeakScale)
+        .ThenByDescending(e => e.ReceivedTimestamp).FirstOrDefault();
 
     public bool IsEewActive(string eventId) => _eews.TryGetValue(eventId, out var e) && IsActive(e);
+
+    /// <summary>この速報を通知したか。通知の条件に当てはまらず、帯にだけ出しているものは false。</summary>
+    public bool WasEewAlerted(string eventId) => _eews.TryGetValue(eventId, out var e) && e.WasAlerted;
 
     /// <summary>最終報から一定時間が過ぎるか、揺れの到達後に実際の震度が発表されたら、表示を終える。</summary>
     private bool IsActive(EewEvent e)
@@ -96,7 +101,8 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
                 switch (message)
                 {
                     case EewReport e when serverNow - (e.IssuedAt ?? e.ReceivedAt) < EewFreshness:
-                        Handle(e, notify: true);
+                        // 配信元が受け取った時刻のままだと、取りに行くまでに過ぎた時間のぶん、到達までの秒数が長く出てしまう
+                        Handle(e with { ReceivedAt = serverNow }, notify: true);
                         break;
                     case QuakeReport q:
                         Handle(q, notify: serverNow - q.OccurredAt < QuakeFreshness);
@@ -166,11 +172,8 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
 
             var (merged, usesNew) = Merge(previous.Report, report);
             if (merged == previous.Report) return;
-            // 警報の対象は続報で一覧から外れても解除されない。取消報には区域が付かないので、直前の内容を引き継ぐ。
-            // 予報だけのときは、予想が弱まって対象から外れたことをそのまま反映する
-            var keepsLocal = previous.Report.IsWarning || merged.IsCancelled;
-            status = new EewStatus(merged, FindLocalArea(merged) ?? (keepsLocal ? previous.Local : null), isDrill,
-                usesNew ? now : previous.ReceivedTimestamp);
+            // 取消報には区域が付かないので、直前の内容を引き継ぐ
+            status = new EewStatus(merged, merged.IsCancelled ? previous.Local : FindLocalArea(merged), isDrill, usesNew ? now : previous.ReceivedTimestamp);
             isEscalated = merged.IsWarning && !previous.Report.IsWarning;
             known.Status = status;
             known.IsFollowedByReport &= !usesNew;
@@ -205,25 +208,25 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
                       (a == o && Detail(added.Source) >= Detail(old.Source));
         var (main, other) = usesNew ? (added, old) : (old, added);
 
-        // Wolfx は毎回すべての区域を伝えるが、P2P地震情報は警報の区域しか伝えない。
-        // 警報の区域と、P2P の報では分からない区域は、もう一方から補う
-        IReadOnlyList<EewArea> areas = main.Areas;
-        // AXIS は到達時刻を伝えないので、もう一方の報にあれば補う
-        if (main.Areas.Any(x => x.Arrival == EewArrival.Unstated && FindArrival(x) is not null))
-            areas = [.. main.Areas.Select(x => x.Arrival == EewArrival.Unstated && FindArrival(x) is { } known
-                ? x with { Arrival = known.Arrival, ArrivalTime = known.ArrivalTime } : x)];
-        if ((other.IsWarning || main.Source == FeedSource.P2pQuake) &&
-            other.Areas.Where(x => !main.Areas.Any(y => AreaCatalog.SameArea(x.Name, y.Name))).ToList() is { Count: > 0 } missing)
-            areas = [.. areas, .. missing];
+        // 警報の区域は、続報で一覧から外れても対象のまま。予報だけの区域は、最新の報にあるものだけを使う。
+        // ただし P2P地震情報は警報の区域しか伝えないので、予報の区域は、もう一方で分かっているものを補う
+        var areas = main.Areas.Select(area => other.Areas.FirstOrDefault(x => AreaCatalog.SameArea(x.Name, area.Name)) is { } known ? Complete(area, known) : area)
+            .Concat(other.Areas.Where(x => (x.IsWarned || main.Source == FeedSource.P2pQuake) && !main.Areas.Any(y => AreaCatalog.SameArea(x.Name, y.Name)))).ToList();
 
         var isWarning = main.IsWarning || other.IsWarning;
         // 何も増えていなければ元の報をそのまま返し、無駄な更新を起こさない
-        return !usesNew && isWarning == main.IsWarning && ReferenceEquals(areas, main.Areas)
+        return !usesNew && isWarning == main.IsWarning && areas.SequenceEqual(main.Areas)
             ? (old, false)
             : (main with { IsWarning = isWarning, Areas = areas }, usesNew);
 
-        EewArea? FindArrival(EewArea area) =>
-            other.Areas.FirstOrDefault(x => x.Arrival is EewArrival.Expected or EewArrival.Arrived && AreaCatalog.SameArea(x.Name, area.Name));
+        static EewArea Complete(EewArea area, EewArea known)
+        {
+            var result = area with { IsWarned = area.IsWarned || known.IsWarned };
+            // AXIS は到達時刻を伝えないので、もう一方の報にあれば補う
+            return area.Arrival == EewArrival.Unstated && known.Arrival is EewArrival.Expected or EewArrival.Arrived
+                ? result with { Arrival = known.Arrival, ArrivalTime = known.ArrivalTime }
+                : result;
+        }
     }
 
     /// <summary>同じ報の内容のくわしさ。Wolfx は予報を含む全区域と到達時刻、P2P は警報の区域と到達時刻、AXIS は区域と震度だけ。</summary>
@@ -234,14 +237,15 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
     /// </summary>
     private static bool IsSameQuake(EewReport eew, QuakeRecord quake)
     {
-        // 地震情報の発生時刻は分単位 (切り捨て)。震源が未確定の速報は発生時刻も仮なので、発表時刻で比べる
+        // 地震情報の発生時刻は分単位 (切り捨て)。震源が未確定の速報は発生時刻も仮なので、発表時刻で比べる。
+        // 震源が決まる前の震度速報の発生時刻は、1〜2分早いことがある
         var hasOrigin = !eew.IsAssumed && eew.OriginTime is not null;
         if ((hasOrigin ? eew.OriginTime : eew.IssuedAt) - quake.OccurredAt is not { } difference ||
-            difference < TimeSpan.FromMinutes(-1) || difference > TimeSpan.FromMinutes(hasOrigin ? 2 : 3)) return false;
+            difference < TimeSpan.FromMinutes(-1) || difference > TimeSpan.FromMinutes(hasOrigin && quake.Hypocenter.Name.Length > 0 ? 2 : 3)) return false;
         return eew.Hypocenter.Location is not { } a || quake.Hypocenter.Location is not { } b || Geo.DistanceKm(a, b) < SameQuakeDistanceKm;
     }
 
-    private bool ShouldAlert(EewStatus e) => e.Local is not null || (e.Report.IsWarning ? NotifyAllEew : NotifyForecast);
+    private bool ShouldAlert(EewStatus e) => e.IsLocalStrong || e.Local?.PeakScale >= NotifyScale || (e.Report.IsWarning ? NotifyAllEew : NotifyForecast);
 
     private EewArea? FindLocalArea(EewReport report)
     {
@@ -254,18 +258,15 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
 
     private void ApplyQuake(QuakeReport report, bool notify, bool isDrill)
     {
-        var record = _records.FirstOrDefault(r => r.IsDrill == isDrill && r.Accepts(report));
-        if (record is not null)
-        {
-            if (!record.Add(report)) return;
-        }
-        else
-        {
-            record = new QuakeRecord(report, isDrill);
-            var index = _records.FindIndex(r => r.OccurredAt <= record.OccurredAt);
-            _records.Insert(index < 0 ? _records.Count : index, record);
-            if (_records.Count > MaxRecords) _records.RemoveAt(_records.Count - 1);
-        }
+        var record = _records.FirstOrDefault(r => r.IsDrill == isDrill && r.Accepts(report)) ??
+                     _records.Where(r => r.IsDrill == isDrill && r.IsLikelySame(report, catalog)).MinBy(r => (r.OccurredAt - report.OccurredAt).Duration());
+        if (record is null) record = new QuakeRecord(report, isDrill);
+        else if (!record.Add(report)) return;
+        // 続報で発生時刻が直されることもあるので、毎回新しい順に並べ直す
+        _records.Remove(record);
+        var index = _records.FindIndex(r => r.OccurredAt <= record.OccurredAt);
+        _records.Insert(index < 0 ? _records.Count : index, record);
+        if (_records.Count > MaxRecords) _records.RemoveAt(_records.Count - 1);
 
         if (record.MaxScale > 0)
         {

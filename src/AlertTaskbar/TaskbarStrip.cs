@@ -45,7 +45,12 @@ internal sealed class TaskbarStrip : NativeWindow, IDisposable
 
     private readonly MapView _map;
     private readonly SynchronizationContext _ui;
+    /// <summary>ホイールが止まってから、倍率を保存するまでの時間を計る。</summary>
     private readonly System.Windows.Forms.Timer _zoomTimer = new() { Interval = 700 };
+    private readonly System.Windows.Forms.Timer _zoomAnimation = new() { Interval = 10 };
+    /// <summary>ホイールで決めた倍率。地図の倍率は、ここに向かって滑らかに変える。</summary>
+    private double _zoomTarget = 1;
+    private long _zoomFrameAt;
     private readonly System.Windows.Forms.Timer _placementTimer = new() { Interval = 500 };
     private readonly NativeMethods.WinEventProc _foregroundChanged;
     private readonly nint _hook;
@@ -88,8 +93,9 @@ internal sealed class TaskbarStrip : NativeWindow, IDisposable
         _zoomTimer.Tick += (_, _) =>
         {
             _zoomTimer.Stop();
-            ZoomChanged?.Invoke(_map.Zoom);
+            ZoomChanged?.Invoke(_zoomTarget);
         };
+        _zoomAnimation.Tick += (_, _) => OnZoomFrame();
         // タスクバーをクリックすると、重ねた帯の上に来ることがあるため、前面のウィンドウが変わるたびに並べ直す
         // (OS からのコールバック内で例外を出すとアプリが落ちるので、処理はメッセージループに回す)
         _foregroundChanged = (_, _, _, _, _, _, _) => _ui.Post(_ => UpdatePlacement(), null);
@@ -119,7 +125,8 @@ internal sealed class TaskbarStrip : NativeWindow, IDisposable
     public void Configure(StripPlacement placement, StripSize size, double zoom, StripHost host)
     {
         (_placement, _size) = (placement, size);
-        _map.Zoom = Math.Clamp(zoom, MapView.MinZoom, MapView.MaxZoom);
+        _map.Zoom = _zoomTarget = Math.Clamp(zoom, MapView.MinZoom, MapView.MaxZoom);
+        _zoomAnimation.Stop();
         if (host != _host)
         {
             _host = host;
@@ -135,6 +142,16 @@ internal sealed class TaskbarStrip : NativeWindow, IDisposable
         if (content == _content) return;
         _content = content;
         if (_isVisible) Render();
+    }
+
+    /// <summary>最初の警報の表示が描画の準備で遅れないよう、見えないところで一度描いておく。</summary>
+    public void Prepare(StripContent content)
+    {
+        var shown = _content;
+        _content = content;
+        using var bitmap = new Bitmap(Math.Max(1, _placed.Width), Math.Max(1, _placed.Height), PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(bitmap)) Draw(g, bitmap.Size);
+        _content = shown;
     }
 
     private void UpdatePlacement()
@@ -477,10 +494,26 @@ internal sealed class TaskbarStrip : NativeWindow, IDisposable
     private void OnMouseWheel(int delta)
     {
         if (!HasMap || _dragging) return;
-        _map.Zoom = Math.Clamp(_map.Zoom * Math.Pow(1.25, delta / 120.0), MapView.MinZoom, MapView.MaxZoom);
-        Render();
+        _zoomTarget = Math.Clamp(_zoomTarget * Math.Pow(1.25, delta / 120.0), MapView.MinZoom, MapView.MaxZoom);
         _zoomTimer.Stop();
         _zoomTimer.Start();
+        if (_zoomAnimation.Enabled) return;
+        _zoomFrameAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        _zoomAnimation.Start();
+    }
+
+    /// <summary>
+    /// 地図の倍率を目標に近づける。ホイールの1目盛りごとに描くと、速く回したときに描画が追いつかず、止めた後も動き続けてしまう。
+    /// </summary>
+    private void OnZoomFrame()
+    {
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_zoomFrameAt).TotalMilliseconds;
+        _zoomFrameAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        var rest = Math.Log(_zoomTarget / _map.Zoom) * Math.Exp(-elapsed / 50);
+        var isDone = Math.Abs(rest) < 0.005;
+        _map.Zoom = isDone ? _zoomTarget : _zoomTarget / Math.Exp(rest);
+        if (isDone) _zoomAnimation.Stop();
+        if (_isVisible) Render();
     }
 
     private void SetHovered(bool hovered)
@@ -525,6 +558,7 @@ internal sealed class TaskbarStrip : NativeWindow, IDisposable
         _disposed = true;
         _placementTimer.Dispose();
         _zoomTimer.Dispose();
+        _zoomAnimation.Dispose();
         if (_hook != 0) NativeMethods.UnhookWinEvent(_hook);
         if (Handle != 0) DestroyHandle();
         _map.Dispose();

@@ -10,16 +10,28 @@ namespace AlertTaskbar.Tests;
 /// <summary>テスト内で立てるAPIサーバー。</summary>
 internal sealed class FakeServer : IAsyncDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly ConcurrentDictionary<WebSocket, byte> _sockets = [];
     private readonly Task _loop;
 
     public FakeServer(int? port = null, string history = "[]")
     {
-        Port = port ?? FreePort();
         History = history;
-        _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
-        _listener.Start();
+        for (var attempt = 0; ; attempt++)
+        {
+            Port = port ?? FreePort();
+            _listener = new HttpListener();
+            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+            try
+            {
+                _listener.Start();
+                break;
+            }
+            catch (HttpListenerException) when (port is null && attempt < 10)
+            {
+                // 空いていた番号を、同時に動いている別のテストに先に使われた
+            }
+        }
         _loop = Task.Run(AcceptAsync);
     }
 
@@ -30,6 +42,8 @@ internal sealed class FakeServer : IAsyncDisposable
     public ConcurrentDictionary<string, string?> Files { get; } = [];
     public int Connections { get; private set; }
     public bool RejectSockets { get; set; }
+    /// <summary>WebSocket ではない要求への応答を、これだけ遅らせる。</summary>
+    public TimeSpan Delay { get; set; }
     /// <summary>指定すると、このトークンが付いていない要求を断る。</summary>
     public string? Token { get; set; }
     /// <summary>応答に付ける Cache-Control と Age。</summary>
@@ -77,8 +91,8 @@ internal sealed class FakeServer : IAsyncDisposable
             else
             {
                 Requests.Enqueue(context.Request.RawUrl!);
-                Respond(context);
-                context.Response.Close();
+                if (Delay > TimeSpan.Zero) _ = Task.Delay(Delay).ContinueWith(_ => Respond(context));
+                else Respond(context);
             }
         }
     }
@@ -90,6 +104,7 @@ internal sealed class FakeServer : IAsyncDisposable
         if (body is null)
         {
             context.Response.StatusCode = 500;
+            context.Response.Close();
             return;
         }
         var tag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(body)))[..16]}\"";
@@ -101,6 +116,7 @@ internal sealed class FakeServer : IAsyncDisposable
         }
         if (context.Request.Headers["If-None-Match"] == tag) context.Response.StatusCode = 304;
         else context.Response.OutputStream.Write(Encoding.UTF8.GetBytes(body));
+        context.Response.Close();
     }
 
     public async Task SendAsync(string text)
@@ -179,7 +195,7 @@ public abstract class ClientTestBase
 public class ClientTests : ClientTestBase
 {
     private Task WithClientAsync(FakeServer server, TimeSpan lifetime, Func<Task> body) =>
-        WithClientAsync(new P2pQuakeClient(server.SocketUri, server.ApiUri) { ConnectionLifetime = lifetime }, body);
+        WithClientAsync(new P2pQuakeClient(server.SocketUri, server.ApiUri, TimeProvider.System) { ConnectionLifetime = lifetime }, body);
 
     [Fact]
     public async Task ReceivesHistoryAndLiveMessagesAndSkipsBrokenOnes()
@@ -200,8 +216,8 @@ public class ClientTests : ClientTestBase
     [Fact]
     public async Task ReconnectsAfterServerRestart()
     {
-        var port = FakeServer.FreePort();
-        var first = new FakeServer(port);
+        var first = new FakeServer();
+        var port = first.Port;
         await WithClientAsync(first, TimeSpan.FromMinutes(1), async () =>
         {
             await UntilAsync(() => _states.Contains(FeedState.Connected));
@@ -234,6 +250,66 @@ public class ClientTests : ClientTestBase
             await UntilAsync(() => _live.Contains(sent[^1]));
             Assert.Empty(sent.Except(_live));
             Assert.DoesNotContain(FeedState.Disconnected, _states); // 切り替えは切断として扱わない
+        });
+    }
+
+    [Fact]
+    public async Task ShortensTheCountdownOfADelayedWarning()
+    {
+        var received = new ConcurrentDictionary<string, EewReport>();
+        await using var server = new FakeServer();
+        var client = new P2pQuakeClient(server.SocketUri, server.ApiUri, TimeProvider.System);
+        client.MessageReceived += m => received[m.Id] = (EewReport)m;
+        await WithClientAsync(client, async () =>
+        {
+            await UntilAsync(() => server.Requests.Count == 1);
+            await Task.Delay(200);
+            async Task<DateTimeOffset> SendAsync(string id, double secondsAgo)
+            {
+                var at = DateTimeOffset.UtcNow.AddSeconds(-secondsAgo).ToOffset(TimeSpan.FromHours(9));
+                await server.SendAsync(Samples.EewJson(id, id, 1).Replace("2026/12/25 05:58:10.500", $"{at:yyyy/MM/dd HH:mm:ss.fff}")
+                    .Replace("2026/12/25 05:58:10", $"{at:yyyy/MM/dd HH:mm:ss}"));
+                return at;
+            }
+            var sentAt = await SendAsync("ontime", 0.3);
+            await SendAsync("late", 40);      // スリープなどで、途中で滞っていた
+            await SendAsync("tooLate", 200);  // もう速報ではない
+            await SendAsync("last", 0);
+            await UntilAsync(() => received.ContainsKey("last"));
+            Assert.Equal(["last", "late", "ontime"], received.Keys.Order());
+            Assert.Equal(sentAt.ToUnixTimeMilliseconds(), received["ontime"].ReceivedAt!.Value.ToUnixTimeMilliseconds());
+            Assert.InRange((DateTimeOffset.UtcNow - received["late"].ReceivedAt!.Value).TotalSeconds, -1, 2);
+        });
+    }
+
+    [Fact]
+    public async Task NoticesTheDisconnectionWhileTheHistoryIsSlow()
+    {
+        await using var server = new FakeServer { Delay = TimeSpan.FromSeconds(8) };
+        await WithClientAsync(server, TimeSpan.FromMinutes(1), async () =>
+        {
+            await UntilAsync(() => server.Requests.Count == 1);
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            await server.DropAllAsync();
+            await UntilAsync(() => _states.Contains(FeedState.Disconnected));
+            Assert.InRange(started.Elapsed.TotalSeconds, 0, 3);
+        });
+    }
+
+    [Fact]
+    public async Task AsksForTheHistoryAgainWhenItFails()
+    {
+        await using var server = new FakeServer(history: $"[{Samples.QuakeJson("h1", "DetailScale")}]");
+        server.Files["history"] = null;
+        var client = new P2pQuakeClient(server.SocketUri, server.ApiUri, TimeProvider.System) { HistoryRetryDelays = [.. Enumerable.Repeat(TimeSpan.FromMilliseconds(100), 20)] };
+        await WithClientAsync(client, async () =>
+        {
+            await UntilAsync(() => server.Requests.Count >= 2);
+            server.Files.Clear();
+            await UntilAsync(() => _history.Contains("h1"));
+            var requests = server.Requests.Count;
+            await Task.Delay(300);
+            Assert.Equal(requests, server.Requests.Count);
         });
     }
 
@@ -388,7 +464,7 @@ public class ClientTests : ClientTestBase
     public async Task RefreshSwitchesToANewConnectionWithoutAGap()
     {
         await using var server = new FakeServer();
-        var client = new P2pQuakeClient(server.SocketUri, server.ApiUri);
+        var client = new P2pQuakeClient(server.SocketUri, server.ApiUri, TimeProvider.System);
         await WithClientAsync(client, async () =>
         {
             await UntilAsync(() => server.Connections == 1);
@@ -409,7 +485,7 @@ public class ClientTests : ClientTestBase
     public async Task RefreshSkipsTheWaitBeforeReconnecting()
     {
         var port = FakeServer.FreePort();
-        var client = new P2pQuakeClient(new Uri($"ws://127.0.0.1:{port}/v2/ws"), new Uri($"http://127.0.0.1:{port}/v2/"));
+        var client = new P2pQuakeClient(new Uri($"ws://127.0.0.1:{port}/v2/ws"), new Uri($"http://127.0.0.1:{port}/v2/"), TimeProvider.System);
         await WithClientAsync(client, async () =>
         {
             // 4回続けて失敗すると、次は8秒待つ
@@ -429,13 +505,33 @@ public class ClientTests : ClientTestBase
         using var silent = new TcpListener(IPAddress.Loopback, 0);
         silent.Start();
         var port = ((IPEndPoint)silent.LocalEndpoint).Port;
-        var client = new P2pQuakeClient(new Uri($"ws://127.0.0.1:{port}/"), new Uri($"http://127.0.0.1:{port}/"));
+        var client = new P2pQuakeClient(new Uri($"ws://127.0.0.1:{port}/"), new Uri($"http://127.0.0.1:{port}/"), TimeProvider.System);
         await WithClientAsync(client, async () =>
         {
             using var first = await silent.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
             await Task.Delay(100);
             client.Refresh();
             using var second = await silent.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]  // 切れているはずのキャッシュが返り続ける
+    [InlineData(false)] // 失敗が続く
+    public async Task JmaSlowsDownWhenCheckingAgainDoesNotHelp(bool isStale)
+    {
+        await using var server = CreateJmaServer();
+        server.CacheHeaders = ("max-age=60", 90);
+        if (!isStale) server.Files["quake/data/list.json"] = server.Files["tsunami/data/list.json"] = null;
+        var client = new JmaClient(server.ApiUri, (_, _, _) => true, TimeProvider.System)
+        {
+            StartDelay = TimeSpan.Zero, Interval = TimeSpan.FromMinutes(5), MinInterval = TimeSpan.FromMilliseconds(100),
+        };
+        await WithClientAsync(client, async () =>
+        {
+            await Task.Delay(1800);
+            // 0.1秒後、0.2秒後、0.4秒後、0.8秒後…
+            Assert.InRange(server.Requests.Count(r => r.EndsWith("quake/data/list.json")), 4, 5);
         });
     }
 

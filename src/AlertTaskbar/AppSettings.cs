@@ -124,18 +124,34 @@ internal sealed record AppSettings
 
     public static AppSettings Load()
     {
-        try
+        // 起動時は、ウイルス対策ソフトなどがファイルを使っていて読めないことがある。
+        // 読めないまま始めると、登録した現在地がなくなり、次の保存で元の設定も上書きしてしまう
+        for (var attempt = 0; attempt < 10; attempt++)
         {
-            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
-            if (settings is { LegacyStripOffset: > 0 and var offset, StripPosition: StripPosition.Left })
-                settings = settings with { Placement = new StripPlacement(StripPosition.Custom, FromRight: false, offset) };
-            if (settings.LegacyShowStripMap == false) settings = settings with { StripSize = StripSize.Small };
-            return settings with { LegacyStripOffset = 0, LegacyShowStripMap = null };
+            try
+            {
+                return Parse(File.ReadAllText(FilePath));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException && File.Exists(FilePath))
+            {
+                Thread.Sleep(200);
+            }
+            catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+            {
+                // 初めての起動か、ファイルが壊れている
+                break;
+            }
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-        {
-            return new AppSettings();
-        }
+        return new AppSettings();
+    }
+
+    private static AppSettings Parse(string json)
+    {
+        var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+        if (settings is { LegacyStripOffset: > 0 and var offset, StripPosition: StripPosition.Left })
+            settings = settings with { Placement = new StripPlacement(StripPosition.Custom, FromRight: false, offset) };
+        if (settings.LegacyShowStripMap == false) settings = settings with { StripSize = StripSize.Small };
+        return settings with { LegacyStripOffset = 0, LegacyShowStripMap = null };
     }
 
     public void Save()
@@ -146,6 +162,15 @@ internal sealed record AppSettings
         File.WriteAllText(temporary, JsonSerializer.Serialize(this, JsonOptions));
         File.Move(temporary, FilePath, overwrite: true);
     }
+
+    /// <summary>
+    /// ZIP を展開せずに開くと、一時的な場所に取り出されて動く。そこはあとで消えるので、次の Windows の起動時に自動で始められない。
+    /// </summary>
+    public static bool IsRunningFromTemporaryFolder { get; } = new[]
+    {
+        // 環境変数では「C:\Users\ABCDEF~1」のような短い書き方のことがあるので、既定の場所とも比べる
+        Path.GetTempPath(), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp") + Path.DirectorySeparatorChar,
+    }.Any(folder => Environment.ProcessPath?.StartsWith(folder, StringComparison.OrdinalIgnoreCase) == true);
 
     public static bool RunAtStartup
     {

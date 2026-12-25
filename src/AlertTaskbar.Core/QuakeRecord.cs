@@ -8,7 +8,12 @@ public sealed record LocalIntensity(int Scale, LocalScope Scope);
 /// <summary>同じ地震についての複数の発表 (震度速報→震源→各地の震度) を1件にまとめたもの。</summary>
 public sealed class QuakeRecord
 {
+    /// <summary>震度速報に書かれた発生時刻が、震源の決まったあとの発表で直されるときの、ずれの上限。</summary>
+    private static readonly TimeSpan MaxTimeShift = TimeSpan.FromMinutes(2);
+
     private readonly Dictionary<QuakeReportType, QuakeReport> _reports = [];
+    /// <summary>この地震の発表に書かれていた発生時刻。</summary>
+    private readonly HashSet<DateTimeOffset> _times = [];
     /// <summary>画面更新のたびに全観測点を調べ直さないための、直近の計算結果。</summary>
     private (Municipality Home, LocalIntensity? Value)? _localCache;
     private IReadOnlyDictionary<AreaShape, int>? _areaCache;
@@ -16,11 +21,10 @@ public sealed class QuakeRecord
     public QuakeRecord(QuakeReport first, bool isDrill = false)
     {
         IsDrill = isDrill;
-        OccurredAt = first.OccurredAt;
         Add(first);
     }
 
-    public DateTimeOffset OccurredAt { get; }
+    public DateTimeOffset OccurredAt { get; private set; }
     public bool IsDrill { get; }
     public Hypocenter Hypocenter { get; private set; } = Hypocenter.None;
     public string DomesticTsunami { get; private set; } = "";
@@ -56,34 +60,82 @@ public sealed class QuakeRecord
 
     public bool HasTsunamiWarning => DomesticTsunami is "Watch" or "Warning";
 
-    internal bool Accepts(QuakeReport report) =>
-        report.OccurredAt == OccurredAt &&
-        (Hypocenter.Name.Length == 0 || report.Hypocenter.Name.Length == 0 || Hypocenter.Name == report.Hypocenter.Name);
+    /// <summary>発生時刻と震源から、この地震についての発表だと分かるか。</summary>
+    internal bool Accepts(QuakeReport report)
+    {
+        if (!_times.Contains(report.OccurredAt)) return false;
+        if (Hypocenter.Name.Length == 0 || report.Hypocenter.Name.Length == 0) return true;
+        if (Hypocenter.Location is not { } known || report.Hypocenter.Location is not { } added) return Hypocenter.Name == report.Hypocenter.Name;
+        if (report.IsCorrection) return Geo.DistanceKm(known, added) < 100;
+        if (Hypocenter.Name != report.Hypocenter.Name) return false;
+        // 群発地震では、同じ分に同じ海域で別の地震が起きる。同じ地震の続報では、規模が変わることはあっても震源の位置は変わらない
+        return IsForeign || (Geo.DistanceKm(known, added) < 1 &&
+                             (Hypocenter.DepthKm is null || report.Hypocenter.DepthKm is null || Hypocenter.DepthKm == report.Hypocenter.DepthKm));
+    }
+
+    /// <summary>
+    /// 発生時刻が少し違っていても、この地震についての発表とみられるか。震度速報の発生時刻は、あとの発表で1〜2分直されることがある。
+    /// </summary>
+    internal bool IsLikelySame(QuakeReport report, AreaCatalog catalog)
+    {
+        var shift = (report.OccurredAt - OccurredAt).Duration();
+        if (shift > MaxTimeShift || IsForeign || report.Type == QuakeReportType.Foreign) return false;
+        var prompt = _reports.GetValueOrDefault(QuakeReportType.ScalePrompt);
+        var isPrompt = report.Type == QuakeReportType.ScalePrompt;
+        if (Hypocenter.Name.Length > 0)
+            // 震源の決まった地震に、遅れて震度速報が届いた
+            return isPrompt && prompt is null && _reports.Values.MinBy(r => r.IssuedAt) is { } first && IsFollowedBy(report, first, catalog);
+        if (prompt is null) return false;
+        if (!isPrompt) return IsFollowedBy(prompt, report, catalog);
+        // 震度速報どうしでは、発表し直すたびに区域が増えていく
+        var (older, newer) = prompt.IssuedAt <= report.IssuedAt ? (prompt, report) : (report, prompt);
+        return shift <= TimeSpan.FromMinutes(1) && MaxByArea(newer, catalog) is var areas &&
+               MaxByArea(older, catalog).All(a => areas.GetValueOrDefault(a.Key) >= a.Value);
+    }
+
+    /// <summary>震度速報のあとに出た、震源や各地の震度の発表が、同じ地震のものとみられるか。</summary>
+    private static bool IsFollowedBy(QuakeReport prompt, QuakeReport later, AreaCatalog catalog)
+    {
+        if (later.Hypocenter.Name.Length == 0 || !(later.IssuedAt >= prompt.IssuedAt) || later.IssuedAt - prompt.IssuedAt > TimeSpan.FromMinutes(15)) return false;
+        // 速報で最も強く揺れた区域が、あとの発表でも同じように揺れているか
+        var strongest = MaxByArea(prompt, catalog).GroupBy(a => a.Value, a => a.Key).MaxBy(g => g.Key);
+        if (strongest is null) return false;
+        if (later.Points.Count > 0) return MaxByArea(later, catalog) is var areas && strongest.All(a => areas.GetValueOrDefault(a) >= strongest.Key);
+        // 震源だけの発表なら、その揺れを感じうる距離か
+        return later.Hypocenter.Location is { } source &&
+               strongest.All(a => WaveModel.MayBeFelt(later.Hypocenter.Magnitude, a.Rings.SelectMany(r => r).Min(p => Geo.DistanceKm(source, new GeoPoint(p.Y, p.X)))));
+    }
 
     /// <returns>内容を反映したか。同じ種類のより新しい発表 (訂正など) をすでに持っていれば false。</returns>
     internal bool Add(QuakeReport report)
     {
         if (_reports.TryGetValue(report.Type, out var known) && known.IssuedAt > report.IssuedAt) return false;
         _reports[report.Type] = report;
+        _times.Add(report.OccurredAt);
         _localCache = null;
         _areaCache = null;
-        if (report.Hypocenter.Name.Length > 0) Hypocenter = report.Hypocenter;
-        if (report.DomesticTsunami is not ("" or "Unknown")) DomesticTsunami = report.DomesticTsunami;
+        // 別の配信元から古い発表が遅れて届いても、最新の内容を保つ。同時に発表されていたら、くわしい方を使う
+        var reports = _reports.Values.OrderBy(r => r.IssuedAt).ThenBy(r => r.Type).ToList();
+        var located = reports.LastOrDefault(r => r.Hypocenter.Name.Length > 0);
+        Hypocenter = located?.Hypocenter ?? Hypocenter.None;
+        OccurredAt = (located ?? reports[^1]).OccurredAt;
+        DomesticTsunami = reports.LastOrDefault(r => r.DomesticTsunami is not ("" or "Unknown"))?.DomesticTsunami ?? "";
         return true;
     }
 
     /// <summary>地図の塗り分け用に、区域ごとの最大震度をまとめたもの。</summary>
-    public IReadOnlyDictionary<AreaShape, int> AreaIntensities(AreaCatalog catalog)
+    public IReadOnlyDictionary<AreaShape, int> AreaIntensities(AreaCatalog catalog) => _areaCache ??= MaxByArea(BestPoints, catalog);
+
+    private static Dictionary<AreaShape, int> MaxByArea(QuakeReport? report, AreaCatalog catalog)
     {
-        if (_areaCache is not null) return _areaCache;
         var result = new Dictionary<AreaShape, int>();
-        foreach (var point in BestPoints?.Points ?? [])
+        foreach (var point in report?.Points ?? [])
         {
             var name = point.IsArea ? point.Address : catalog.FindByStation(point.Pref, point.Address)?.Area;
             if (name is null || point.Scale <= 0 || catalog.FindArea(name) is not { } area) continue;
             result[area] = Math.Max(result.GetValueOrDefault(area), point.Scale);
         }
-        return _areaCache = result;
+        return result;
     }
 
     public LocalIntensity? LocalIntensityAt(Municipality? home, AreaCatalog catalog)
@@ -115,16 +167,23 @@ public sealed class QuakeRecord
         return area > 0 ? new LocalIntensity(area, LocalScope.Area) : null;
     }
 
-    public string LocalText(Municipality? home, AreaCatalog catalog)
+    /// <summary>登録地点の震度を、場所と内容に分けたもの。未登録なら場所は空。</summary>
+    public (string Place, string Value) LocalSummary(Municipality? home, AreaCatalog catalog)
     {
-        if (home is null) return "現在地が未登録です";
+        if (home is null) return ("", "現在地が未登録です");
         return LocalIntensityAt(home, catalog) switch
         {
-            { Scope: LocalScope.City } local => $"{home.Name} 震度{Intensity.Label(local.Scale)}",
-            { } local => $"{home.Area} 最大震度{Intensity.Label(local.Scale)}",
-            null when HasDetail || IsForeign => $"{home.Name} 震度1以上の観測なし",
+            { Scope: LocalScope.City } local => (home.Name, $"震度{Intensity.Label(local.Scale)}"),
+            { } local => (home.Area, $"最大震度{Intensity.Label(local.Scale)}"),
+            null when HasDetail || IsForeign => (home.Name, "震度1以上の観測なし"),
             // 震度速報の段階では震度3以上の区域しか発表されない
-            null => $"{home.Name} 震度は未発表",
+            null => (home.Name, "震度は未発表"),
         };
+    }
+
+    public string LocalText(Municipality? home, AreaCatalog catalog)
+    {
+        var (place, value) = LocalSummary(home, catalog);
+        return place.Length > 0 ? $"{place} {value}" : value;
     }
 }

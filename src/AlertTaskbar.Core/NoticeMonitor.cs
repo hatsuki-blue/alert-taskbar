@@ -2,7 +2,7 @@ namespace AlertTaskbar.Core;
 
 public enum TsunamiChange
 {
-    /// <summary>新たに発表されたか、より重い発表に切り替わった。</summary>
+    /// <summary>新たに発表されたか、より重い発表に切り替わったか、予想される高さが上がった。</summary>
     Raised,
     /// <summary>より軽い発表に切り替わったが、まだ注意報以上が続いている。</summary>
     Lowered,
@@ -24,8 +24,8 @@ public sealed class NoticeMonitor(CoastCatalog coasts, TimeProvider time)
     private static readonly TimeSpan FeltDisplayTime = TimeSpan.FromSeconds(90);
 
     private TsunamiReport? _tsunami, _drill;
-    /// <summary>通知済みの発表の重さ。同じ発表が別の配信元から届いても、二重に通知しないために使う。</summary>
-    private TsunamiGrade _notified;
+    /// <summary>通知済みの内容。同じ発表が別の配信元から届いても、二重に通知しないために使う。</summary>
+    private Level _notified;
     private Municipality? _home;
     private readonly Dictionary<SpecialKind, SpecialReport> _specials = [];
     private (FeltReport Report, long Timestamp)? _felt;
@@ -43,7 +43,7 @@ public sealed class NoticeMonitor(CoastCatalog coasts, TimeProvider time)
             if (_home == value) return;
             _home = value;
             // 発表中に現在地を登録・変更したときは、新しい場所について改めて判断する
-            _notified = TsunamiGrade.None;
+            _notified = default;
             if (_tsunami is not null) NotifyTsunami(_tsunami, isDrill: false);
         }
     }
@@ -116,17 +116,31 @@ public sealed class NoticeMonitor(CoastCatalog coasts, TimeProvider time)
     private void NotifyTsunami(TsunamiReport report, bool isDrill)
     {
         var status = Status(report, isDrill);
-        var grade = status.IsLocalInEffect ? status.Local!.Grade : NotifyAll ? report.Grade : TsunamiGrade.None;
-        if (grade < TsunamiGrade.Watch) grade = TsunamiGrade.None;
+        var level = status is { IsLocalInEffect: true, Local: { } local } ? new Level(true, local.Grade, local.HeightMeters)
+            : NotifyAll && report.Grade >= TsunamiGrade.Watch ? new Level(false, report.Grade, 0)
+            : default;
         if (isDrill)
         {
-            if (grade > TsunamiGrade.None) TsunamiAlert?.Invoke(status, TsunamiChange.Raised);
+            if (level.Grade > TsunamiGrade.None) TsunamiAlert?.Invoke(status, TsunamiChange.Raised);
             return;
         }
 
         var previous = _notified;
-        _notified = grade;
-        if (grade == previous) return;
-        TsunamiAlert?.Invoke(status, grade > previous ? TsunamiChange.Raised : grade == TsunamiGrade.None ? TsunamiChange.Lifted : TsunamiChange.Lowered);
+        _notified = level;
+        if (FindChange(previous, level) is { } change) TsunamiAlert?.Invoke(status, change);
+    }
+
+    /// <summary>通知した発表の重さ。</summary>
+    /// <param name="IsLocal">近くの海岸への発表か。ほかの地域への発表がどれだけ重くても、それより優先する。</param>
+    /// <param name="Height">近くの海岸に予想される高さ (m)。</param>
+    private readonly record struct Level(bool IsLocal, TsunamiGrade Grade, double Height);
+
+    private static TsunamiChange? FindChange(Level previous, Level now)
+    {
+        if (now.IsLocal != previous.IsLocal) return now.IsLocal ? TsunamiChange.Raised : TsunamiChange.Lifted;
+        if (now.Grade != previous.Grade)
+            return now.Grade > previous.Grade ? TsunamiChange.Raised : now.Grade == TsunamiGrade.None ? TsunamiChange.Lifted : TsunamiChange.Lowered;
+        // 同じ種類の発表のままでも、「5m」から「10m超」のように高くなったら改めて知らせる
+        return now.Height > previous.Height ? TsunamiChange.Raised : null;
     }
 }
