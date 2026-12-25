@@ -47,7 +47,19 @@ public class ParserTests
         Assert.Equal(EewArrival.NoEstimate, e.Areas[0].Arrival);
     }
 
+    [Fact]
+    public void ImpossibleDepthAndMagnitudeAreNotUsed()
+    {
+        // 到達時刻の計算に使うと、速報が何年も画面に残ってしまう
+        var p2p = Samples.Eew(Samples.EewJson("x", "E", 1).Replace("\"depth\":30", "\"depth\":99999999999").Replace("\"magnitude\":6.8", "\"magnitude\":1e300"));
+        var wolfx = System.Text.Json.Nodes.JsonNode.Parse(Samples.File("wolfx/warning.json"))!;
+        (wolfx["Depth"], wolfx["Magnitude"]) = (99999999999, 1e300);
+        using var document = System.Text.Json.JsonDocument.Parse(wolfx.ToJsonString());
+        Assert.All([p2p, WolfxParser.ParseEew(document.RootElement, null)!], e => Assert.Equal((null, null), (e.Hypocenter.DepthKm, e.Hypocenter.Magnitude)));
+    }
+
     [Theory]
+    [InlineData("""{"code":551,"earthquake":{"time":"0001/01/01 00:00:00"}}""")]
     [InlineData("""{"code":555,"areas":[]}""")]
     [InlineData("""{"code":551}""")]
     [InlineData("""{"code":551,"earthquake":{"time":""}}""")]

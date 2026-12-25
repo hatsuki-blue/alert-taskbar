@@ -34,6 +34,12 @@ internal static class EewText
         _ => null,
     };
 
+    /// <summary>登録地点の区域に予想が出ているときの、とるべき行動。</summary>
+    public static string Advice(EewStatus eew) =>
+        eew.IsLocalStrong ? "頭を守り、丈夫な机の下など安全な場所へ"
+        : eew.Report.IsWarning ? "現在地は警報の対象外ですが、念のため注意してください"
+        : "強い揺れの予想ではありませんが、念のため注意してください";
+
     /// <summary>登録地点の区域に予想が出ていないことの説明。まだ発表されていないだけの場合と区別する。</summary>
     public static string NoLocalForecast(EewReport report) =>
         report.IsWarning ? "登録した現在地は警報の対象に入っていません"

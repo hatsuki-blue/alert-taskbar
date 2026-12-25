@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AlertTaskbar.Core;
 
 /// <summary>津波の発表の重さ。大きいほど重い。</summary>
@@ -21,6 +23,19 @@ public sealed record TsunamiArea(string Name, TsunamiGrade Grade, string Height,
 {
     public bool IsImmediate => Condition.Contains("ただちに");
     public bool HasArrived => Condition.Contains("到達");
+
+    /// <summary>
+    /// 予想される高さを比べるための値 (m)。分からなければ 0。
+    /// 規模がまだ分からない巨大地震で使われる「巨大」と「高い」は、それぞれの発表で最も高い区分とみなす。
+    /// </summary>
+    public double HeightMeters => Height switch
+    {
+        "巨大" => 11,
+        "高い" => 3,
+        _ when double.TryParse(string.Concat(Height.TakeWhile(c => char.IsAsciiDigit(c) || c == '.')), NumberStyles.Float, CultureInfo.InvariantCulture, out var meters) =>
+            Height.EndsWith("超") ? meters + 1 : meters,
+        _ => 0,
+    };
 }
 
 /// <summary>津波警報・注意報・予報の発表。毎回、その時点で発表中のすべての予報区が入っている。解除されたら区域は空。</summary>

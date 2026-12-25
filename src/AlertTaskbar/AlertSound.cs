@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace AlertTaskbar;
@@ -16,16 +17,34 @@ internal static class AlertSound
     private static readonly byte[] TsunamiWave = CreateWave(
         [.. Enumerable.Repeat<(double, double)[]>([(440, 0.45), (659, 0.45), (0, 0.15)], 4).SelectMany(x => x)]);
 
-    public static void PlayTsunami() => Play(TsunamiWave);
-    public static void PlayEew() => Play(EewWave);
-    public static void PlayQuake() => Play(QuakeWave);
+    private static readonly Lock Gate = new();
+    /// <summary>鳴っている音の重さと、鳴り終わる時点。</summary>
+    private static (int Level, long EndsAt) _playing;
+
+    public static void PlayEew() => Play(EewWave, 3);
+    public static void PlayTsunami() => Play(TsunamiWave, 2);
+    public static void PlayQuake() => Play(QuakeWave, 1);
 
     /// <summary>
     /// Bluetooth 機器などは鳴り始めるまで時間がかかることがあるので、警報の表示を待たせないよう別スレッドで鳴らす。
     /// 再生機器がなくて失敗しても、画面の警報は続ける。
     /// </summary>
-    private static void Play(byte[] wave) => Task.Run(() =>
+    /// <param name="level">音の重さ。新しい音を鳴らすと前の音は止まるので、重い音が鳴っている間は、軽い音を後に回す。</param>
+    private static void Play(byte[] wave, int level) => Task.Run(async () =>
     {
+        var length = TimeSpan.FromSeconds((wave.Length - 44) / 2.0 / SampleRate);
+        while (true)
+        {
+            TimeSpan wait;
+            lock (Gate)
+            {
+                var now = Stopwatch.GetTimestamp();
+                wait = level < _playing.Level ? Stopwatch.GetElapsedTime(now, _playing.EndsAt) : TimeSpan.Zero;
+                if (wait <= TimeSpan.Zero) _playing = (level, now + (long)(length.TotalSeconds * Stopwatch.Frequency));
+            }
+            if (wait <= TimeSpan.Zero) break;
+            await Task.Delay(wait);
+        }
         if (!NativeMethods.PlaySound(Marshal.UnsafeAddrOfPinnedArrayElement(wave, 0), 0,
                 NativeMethods.SND_ASYNC | NativeMethods.SND_MEMORY | NativeMethods.SND_NODEFAULT))
             ErrorLog.Write("通知音を鳴らせませんでした");

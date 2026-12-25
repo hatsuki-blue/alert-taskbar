@@ -15,7 +15,7 @@ public abstract class FeedClient(FeedSource source) : IDisposable
     protected static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
     protected const int MaxMessageBytes = 8 * 1024 * 1024;
 
-    protected HttpClient Http { get; } = new(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All })
+    protected HttpClient Http { get; } = new(new ArrivalRecorder())
     {
         Timeout = ConnectTimeout,
         MaxResponseContentBufferSize = MaxMessageBytes,
@@ -45,14 +45,49 @@ public abstract class FeedClient(FeedSource source) : IDisposable
     /// <summary>1つのファイルの取得に失敗したか、中身が壊れていたときの例外。</summary>
     protected static bool IsFetchFailure(Exception e) => IsMalformed(e) || e is HttpRequestException or OperationCanceledException;
 
-    /// <summary>応答を作ったときのサーバー時刻。途中のキャッシュに置かれていた時間も足す。</summary>
-    protected static DateTimeOffset ServerTime(HttpResponseMessage response) =>
-        response.Headers.Date is { } date ? date + (response.Headers.Age ?? TimeSpan.Zero) : DateTimeOffset.UtcNow;
+    /// <summary>今のサーバー時刻。途中のキャッシュに置かれていた時間と、切り捨てられている秒未満の平均を足す。</summary>
+    protected static DateTimeOffset ServerTime(HttpResponseMessage response)
+    {
+        if (response.Headers.Date is not { } date) return DateTimeOffset.UtcNow;
+        var sinceArrival = response.RequestMessage?.Options.TryGetValue(ArrivalRecorder.ArrivedAt, out var at) == true ? Stopwatch.GetElapsedTime(at) : TimeSpan.Zero;
+        return date + (response.Headers.Age ?? TimeSpan.Zero) + TimeSpan.FromSeconds(0.5) + sinceArrival;
+    }
+
+    /// <summary>応答の先頭が届いた時点を記録する。回線が遅くて本文の受信に時間がかかっても、サーバー時刻を正しく求めるために使う。</summary>
+    private sealed class ArrivalRecorder() : DelegatingHandler(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All })
+    {
+        public static readonly HttpRequestOptionsKey<long> ArrivedAt = new("ArrivedAt");
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var response = await base.SendAsync(request, token);
+            request.Options.Set(ArrivedAt, Stopwatch.GetTimestamp());
+            return response;
+        }
+    }
 
     public void Dispose()
     {
         Http.Dispose();
         GC.SuppressFinalize(this);
+    }
+}
+
+/// <summary>配信元のサーバーの時計。PCの時計がずれていても、到達までの秒数や情報の新しさを正しく判断するために使う。</summary>
+public sealed class ServerClock(TimeProvider time)
+{
+    private sealed record Reading(DateTimeOffset ServerTime, long Timestamp, bool IsExact);
+
+    /// <summary>受信と取得の別々のスレッドから使うので、時刻とその時点を1つの参照にまとめて差し替える。</summary>
+    private volatile Reading? _reading;
+
+    /// <summary>今のサーバー時刻。まだ知らされていなければ null。</summary>
+    public DateTimeOffset? Now => _reading is { } r ? r.ServerTime + time.GetElapsedTime(r.Timestamp) : null;
+
+    /// <param name="isExact">秒より細かい時刻か。秒までしか分からない時刻では、細かい時刻を上書きしない。</param>
+    public void Set(DateTimeOffset serverTime, bool isExact)
+    {
+        if (isExact || _reading is not { IsExact: true }) _reading = new Reading(serverTime, time.GetTimestamp(), isExact);
     }
 }
 
@@ -144,7 +179,8 @@ public abstract class SocketFeedClient(FeedSource source, Uri? socketUri) : Feed
             {
                 var receiving = ReceiveAsync(current, token);
                 OnState(FeedState.Connected);
-                await LoadHistoryAsync(token);
+                // 取得に時間がかかっている間も、接続が切れたらすぐ気づけるように、終わるのを待たない
+                _ = LoadHistoryAsync(token);
 
                 ClientWebSocket? next = null;
                 while (next is null)
@@ -253,11 +289,33 @@ public abstract class SocketFeedClient(FeedSource source, Uri? socketUri) : Feed
         {
             await FetchHistoryAsync(token);
         }
-        catch (Exception e) when (!token.IsCancellationRequested)
+        catch (Exception e)
         {
             // 直前の情報が取れなくてもリアルタイム受信は続ける
             Trace.WriteLine($"{Source}: 直前の情報を取得できませんでした: {e.Message}");
         }
+    }
+
+    /// <summary>直前の情報が取れなかったとき、もう一度取りに行くまでの時間。大地震の直後は配信元が混み合うことがある。</summary>
+    public IReadOnlyList<TimeSpan> HistoryRetryDelays { get; init; } = [.. new[] { 3, 10, 30 }.Select(s => TimeSpan.FromSeconds(s))];
+
+    /// <summary>直前の情報を1種類取りに行く。取れなければ、少し待って取り直す。</summary>
+    protected async Task RetryAsync(Func<Task> fetch, CancellationToken token)
+    {
+        foreach (var delay in HistoryRetryDelays)
+        {
+            try
+            {
+                await fetch();
+                return;
+            }
+            catch (Exception e) when (!token.IsCancellationRequested && IsFetchFailure(e))
+            {
+                Trace.WriteLine($"{Source}: {e.Message}");
+            }
+            await Task.Delay(delay, token);
+        }
+        await fetch();
     }
 }
 
@@ -265,19 +323,32 @@ public abstract class SocketFeedClient(FeedSource source, Uri? socketUri) : Feed
 /// P2P地震情報 JSON API v2 (https://www.p2pquake.net/develop/json_api_v2/)。
 /// 地震情報、緊急地震速報の警報、津波警報・注意報、利用者からの揺れの報告。
 /// </summary>
-public sealed class P2pQuakeClient(Uri socketUri, Uri apiBaseUri) : SocketFeedClient(FeedSource.P2pQuake, socketUri)
+public sealed class P2pQuakeClient(Uri socketUri, Uri apiBaseUri, TimeProvider time) : SocketFeedClient(FeedSource.P2pQuake, socketUri)
 {
     public static readonly Uri DefaultSocketUri = new("wss://api.p2pquake.net/v2/ws");
     public static readonly Uri DefaultApiBaseUri = new("https://api.p2pquake.net/v2/");
 
-    protected override IReadOnlyList<FeedMessage> Parse(string text) => MessageParser.Parse(text) is { } message ? [message] : [];
+    /// <summary>配信された時刻からこれより長くかかって届いたら、途中で滞っていたとみなす。</summary>
+    private static readonly TimeSpan UsualDelay = TimeSpan.FromSeconds(2);
 
-    protected override async Task FetchHistoryAsync(CancellationToken token)
+    private readonly ServerClock _clock = new(time);
+
+    protected override IReadOnlyList<FeedMessage> Parse(string text) => MessageParser.Parse(text) switch
+    {
+        null => [],
+        // 回線の詰まりやスリープで滞っていた速報は、そのぶん到達までの時間を短くする。古すぎるものは、今の速報として扱わない
+        EewReport { ReceivedAt: { } sentAt } eew when _clock.Now is { } now && now - sentAt > UsualDelay =>
+            now - (eew.IssuedAt ?? sentAt) <= QuakeMonitor.EewFreshness ? [eew with { ReceivedAt = now }] : [],
+        var message => [message],
+    };
+
+    protected override Task FetchHistoryAsync(CancellationToken token) => RetryAsync(async () =>
     {
         using var response = await Http.GetAsync(new Uri(apiBaseUri, "history?codes=551&codes=552&codes=556&limit=50"), token);
         response.EnsureSuccessStatusCode();
-        OnHistory(MessageParser.ParseHistory(await response.Content.ReadAsStringAsync(token)), ServerTime(response));
-    }
+        _clock.Set(ServerTime(response), isExact: false);
+        OnHistory(MessageParser.ParseHistory(await response.Content.ReadAsStringAsync(token)), _clock.Now!.Value);
+    }, token);
 }
 
 /// <summary>
@@ -291,10 +362,7 @@ public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, Func<QuakeReportT
     public static readonly Uri DefaultSocketUri = new("wss://ws-api.wolfx.jp/all_eew");
     public static readonly Uri DefaultApiBaseUri = new("https://api.wolfx.jp/");
 
-    /// <summary>生存確認で知らされたサーバー時刻と、それを受け取った時点。</summary>
-    private (DateTimeOffset ServerTime, long Timestamp)? _clock;
-
-    private DateTimeOffset? ServerNow => _clock is { } c ? c.ServerTime + time.GetElapsedTime(c.Timestamp) : null;
+    private readonly ServerClock _clock = new(time);
 
     protected override IReadOnlyList<FeedMessage> Parse(string text)
     {
@@ -303,10 +371,10 @@ public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, Func<QuakeReportT
         switch (MessageParser.Text(root, "type"))
         {
             case "heartbeat":
-                if (WolfxParser.ParseHeartbeat(root) is { } serverTime) _clock = (serverTime, time.GetTimestamp());
+                if (WolfxParser.ParseHeartbeat(root) is { } serverTime) _clock.Set(serverTime, isExact: true);
                 return [];
             case "jma_eew":
-                var now = ServerNow ?? time.GetUtcNow();
+                var now = _clock.Now ?? time.GetUtcNow();
                 // 過去の速報が送り直されても、今の速報として扱わない
                 return WolfxParser.ParseEew(root, now) is { } eew && now - eew.IssuedAt <= QuakeMonitor.EewFreshness ? [eew] : [];
             case "jma_tsunami":
@@ -330,21 +398,15 @@ public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, Func<QuakeReportT
         LoadAsync("jma_tsunami.json", (root, _) => WolfxParser.ParseTsunami(root) is { } tsunami ? [tsunami] : [], token),
         LoadAsync("jma_special_eq.json", (root, _) => [.. WolfxParser.ParseSpecials(root)], token));
 
-    private async Task LoadAsync(string path, Func<JsonElement, DateTimeOffset, IReadOnlyList<FeedMessage>> parse, CancellationToken token)
+    private Task LoadAsync(string path, Func<JsonElement, DateTimeOffset, IReadOnlyList<FeedMessage>> parse, CancellationToken token) => RetryAsync(async () =>
     {
-        try
-        {
-            using var response = await Http.GetAsync(new Uri(apiBaseUri, path), token);
-            response.EnsureSuccessStatusCode();
-            var now = ServerNow ?? ServerTime(response);
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
-            OnHistory(parse(document.RootElement, now), now);
-        }
-        catch (Exception e) when (!token.IsCancellationRequested && IsFetchFailure(e))
-        {
-            Trace.WriteLine($"{Source}: {path} を取得できませんでした: {e.Message}");
-        }
-    }
+        using var response = await Http.GetAsync(new Uri(apiBaseUri, path), token);
+        response.EnsureSuccessStatusCode();
+        _clock.Set(ServerTime(response), isExact: false);
+        var now = _clock.Now!.Value;
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+        OnHistory(parse(document.RootElement, now), now);
+    }, token);
 
     /// <summary>くわしいデータに反映されるのを待って確かめ直す間隔。</summary>
     public IReadOnlyList<TimeSpan> QuakeRetryDelays { get; init; } = [.. new[] { 0, 1, 1.5, 2, 3, 5, 10 }.Select(TimeSpan.FromSeconds)];
@@ -418,7 +480,7 @@ public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, Func<QuakeReportT
             var quakes = WolfxParser.ParseQuakes(document.RootElement).ToList();
             _quakeTag = response.Headers.ETag;
             var missing = quakes.Where(q => !hasReport(q.Type, q.OccurredAt, q.IssuedAt)).ToList();
-            if (missing.Count > 0) OnHistory(missing, ServerNow ?? ServerTime(response));
+            if (missing.Count > 0) OnHistory(missing, _clock.Now ?? ServerTime(response));
             return wanted is not { } w || quakes.Any(q => q.Type == w.Type && q.OccurredAt == w.OccurredAt);
         }
         catch (Exception e) when (IsFetchFailure(e) && e is not ObjectDisposedException)

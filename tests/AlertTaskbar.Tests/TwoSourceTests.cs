@@ -24,7 +24,7 @@ public class TwoSourceTests
     private static EewReport Report(FeedSource source, int serial, int second, bool warning = false, bool cancelled = false,
         string eventId = "E", double magnitude = 6.5, int max = 30, params EewArea[] areas) =>
         new($"{source}-{eventId}-{serial}-{cancelled}", Issued.AddSeconds(second + 0.4), eventId, serial, Issued.AddSeconds(second), false, cancelled,
-            Issued.AddSeconds(-8), new Hypocenter("千葉県東方沖", 35.5, 141.0, 30, magnitude), areas)
+            Issued.AddSeconds(-8), new Hypocenter("千葉県東方沖", 35.5, 141.0, 30, magnitude), [.. areas.Select(a => a with { IsWarned = warning })])
         { Source = source, IsWarning = warning, ForecastMaxScale = max };
 
     private void Wolfx(int serial, int second, bool warning = false, bool cancelled = false, string eventId = "E", params EewArea[] areas) =>
@@ -99,6 +99,42 @@ public class TwoSourceTests
         Assert.Equal(50, _monitor.ActiveEew.Local!.PeakScale);
     }
 
+    [Fact]
+    public void ForecastOnlyAreaOfAWarningCanBeDropped()
+    {
+        // 警報の報には、震度3以下の予報だけの区域も含まれる
+        var report = Report(FeedSource.Wolfx, 5, 3, warning: true, areas: [Area("千葉県南部", 50), Area("千葉県北西部", 30)]);
+        _monitor.HandleLive(report with { Areas = [report.Areas[0], report.Areas[1] with { IsWarned = false }] });
+        Assert.Equal(30, _monitor.ActiveEew!.Local!.PeakScale);
+        Assert.False(_monitor.ActiveEew.IsLocalStrong);
+        _monitor.HandleLive(Report(FeedSource.Wolfx, 6, 5));
+        Assert.Equal(["千葉県南部"], _monitor.ActiveEew.Report.Areas.Select(a => a.Name)); // 警報の区域だけが残る
+        Assert.Null(_monitor.ActiveEew.Local);
+    }
+
+    [Theory]
+    [InlineData(30, 30, true)]
+    [InlineData(20, 30, false)]
+    [InlineData(30, 45, false)]
+    [InlineData(40, 45, true)] // 震度4以上の予想は、設定によらず知らせる
+    public void WeakForecastsFollowTheIntensitySetting(int forecast, int setting, bool alerts)
+    {
+        _monitor.NotifyScale = setting;
+        Wolfx(1, 0, areas: Area("千葉県北西部", forecast));
+        Assert.Equal(alerts, _alerts.Count == 1);
+        Assert.NotNull(_monitor.ActiveEew!.Local); // 帯には出す
+    }
+
+    [Fact]
+    public void ForecastForHomeOutranksAnyForecastElsewhere()
+    {
+        _monitor.NotifyAllEew = true;
+        P2p(1, 1, areas: Area("石川県能登", 70));
+        P2p(2, 4, areas: [Area("石川県能登", 70), Area("千葉県北西部", 40)]);
+        Assert.Equal(2, _alerts.Count);
+        Assert.True(_alerts[1].Status.AlertLevel > _alerts[0].Status.AlertLevel); // 改めて音を鳴らし、閉じられていても開き直す
+    }
+
     [Theory]
     [InlineData(FeedSource.P2pQuake)]
     [InlineData(FeedSource.Wolfx)]
@@ -161,6 +197,19 @@ public class TwoSourceTests
         P2p(2, 8, cancelled: true, eventId: "local");
         Assert.Equal("far", _monitor.ActiveEew!.Report.EventId);
         Assert.True(_monitor.IsEewActive("local")); // 取り消しの表示はしばらく残せる
+    }
+
+    [Fact]
+    public void TwoEarthquakesForHomeDoNotFlicker()
+    {
+        P2p(1, 0, eventId: "strong", areas: Area("千葉県北西部", 55, 40));
+        P2p(1, 2, eventId: "weak", areas: Area("千葉県北西部", 40, 90));
+        Assert.Equal("strong", _monitor.ActiveEew!.Report.EventId);
+        P2p(2, 3, eventId: "weak", areas: Area("千葉県北西部", 45, 90));
+        Assert.Equal("strong", _monitor.ActiveEew!.Report.EventId); // 続報のたびに入れ替わらない
+        Assert.True(_monitor.WasEewAlerted("weak"));
+        _time.Advance(TimeSpan.FromSeconds(65)); // 強い方の揺れが過ぎた
+        Assert.Equal("weak", _monitor.ActiveEew!.Report.EventId);
     }
 
     [Fact]

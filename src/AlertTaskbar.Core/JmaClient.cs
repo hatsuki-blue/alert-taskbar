@@ -18,7 +18,10 @@ public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset,
     public TimeSpan Interval { get; init; } = TimeSpan.FromSeconds(60);
     /// <summary>地震が起きた直後の確認の間隔。</summary>
     public TimeSpan HurryInterval { get; init; } = TimeSpan.FromSeconds(15);
-    /// <summary>キャッシュが切れる時刻が分かるときに、それを待つ最短の時間。</summary>
+    /// <summary>
+    /// 確認の間隔の下限。キャッシュが切れる直前と、確認に失敗したときに使う。
+    /// 切れているはずのキャッシュが返り続けるときや、失敗が続くときは、サーバーに負担をかけないよう倍々に延ばす。
+    /// </summary>
     public TimeSpan MinInterval { get; init; } = TimeSpan.FromSeconds(3);
     /// <summary>起動直後は、まずほかの配信元の履歴を待ち、足りないものだけを取りに行く。</summary>
     public TimeSpan StartDelay { get; init; } = TimeSpan.FromSeconds(4);
@@ -77,6 +80,8 @@ public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset,
     /// <param name="poll">一覧を確認し、サーバーのキャッシュが切れるまでの時間を返す。</param>
     private async Task RepeatAsync(string kind, Func<CancellationToken, Task<TimeSpan?>> poll, SemaphoreSlim wake, CancellationToken token)
     {
+        // 下限の間隔での確認を続けた回数
+        var hurried = 0;
         while (true)
         {
             TimeSpan? freshIn = null;
@@ -92,9 +97,12 @@ public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset,
             }
             Report(kind, succeeded);
 
-            // キャッシュが切れた直後に確認すると、同じ回数でもいちばん早く新しい発表に気づける
             var interval = IsHurrying ? HurryInterval : Interval;
-            if (freshIn + TimeSpan.FromSeconds(0.5) is { } wait && wait < interval) interval = wait > MinInterval ? wait : MinInterval;
+            // キャッシュが切れた直後に確認すると、同じ回数でもいちばん早く新しい発表に気づける
+            var expected = freshIn + TimeSpan.FromSeconds(0.5);
+            if (succeeded && !(expected <= MinInterval)) hurried = 0;
+            else expected = MinInterval * Math.Pow(2, Math.Min(hurried++, 10));
+            if (expected is { } wait && wait < interval) interval = wait;
             await wake.WaitAsync(interval, token);
         }
     }

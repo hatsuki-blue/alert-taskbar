@@ -18,13 +18,19 @@ public sealed class AxisClient(Uri apiBaseUri, string token, TimeProvider time) 
 
     private static readonly TimeSpan MinConnectInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// トークンが使えなかったとき、もう一度試すまでの時間。配信元の一時的な不調で断られることもあるので、あきらめずに、間を長く空けて試す。
+    /// </summary>
+    public IReadOnlyList<TimeSpan> RejectedRetryDelays { get; init; } = [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30), TimeSpan.FromHours(6)];
+
     private string _token = token;
-    private (DateTimeOffset ServerTime, long Timestamp)? _clock;
-    private long? _connectedAt;
+    private readonly ServerClock _clock = new(time);
+    /// <summary>最後に接続を始めた時点。まだなら 0。複数のスレッドから使う。</summary>
+    private long _connectedAt;
 
     /// <summary>トークンが新しくなったとき。次からはこれを使う。</summary>
     public event Action<string>? TokenRefreshed;
-    /// <summary>トークンが使えないとき。利用者が新しいトークンを登録するまで、受信は止まる。</summary>
+    /// <summary>トークンが使えないとき。利用者が新しいトークンを登録するまで、ほとんど受信できない。</summary>
     public event Action<AxisTokenProblem>? TokenFailed;
 
     /// <summary>更新を頼んでよいか。1日1回までに抑えるために使う。</summary>
@@ -36,21 +42,29 @@ public sealed class AxisClient(Uri apiBaseUri, string token, TimeProvider time) 
     protected override TimeSpan FirstRetryDelay => TimeSpan.FromSeconds(3);
     protected override (TimeSpan, TimeSpan) KeepAlive => (TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(15));
 
-    private DateTimeOffset ServerNow => _clock is { } c ? c.ServerTime + time.GetElapsedTime(c.Timestamp) : time.GetUtcNow();
+    private DateTimeOffset ServerNow => _clock.Now ?? time.GetUtcNow();
 
     public override async Task RunAsync(CancellationToken token)
     {
-        try
+        var wasConnected = false;
+        StateChanged += state => wasConnected |= state == FeedState.Connected;
+        var failures = 0;
+        while (true)
         {
-            await base.RunAsync(token);
-        }
-        catch (AxisTokenException e)
-        {
-            Trace.WriteLine($"{Source}: {e.Problem}");
-            OnState(FeedState.Disconnected);
-            TokenFailed?.Invoke(e.Problem);
-            // 使えないトークンで試し続けない
-            await Task.Delay(Timeout.Infinite, token);
+            try
+            {
+                await base.RunAsync(token);
+            }
+            catch (AxisTokenException e)
+            {
+                Trace.WriteLine($"{Source}: {e.Problem}");
+                OnState(FeedState.Disconnected);
+                if (wasConnected) failures = 0;
+                // さっきまで使えていたトークンが断られたときは、一時的な不調かもしれないので、もう一度断られてから知らせる
+                if (!wasConnected || e.Problem == AxisTokenProblem.Expired) TokenFailed?.Invoke(e.Problem);
+                wasConnected = false;
+            }
+            await Task.Delay(RejectedRetryDelays[Math.Min(failures++, RejectedRetryDelays.Count - 1)], token);
         }
     }
 
@@ -59,17 +73,17 @@ public sealed class AxisClient(Uri apiBaseUri, string token, TimeProvider time) 
     // ネットワークが変わっても、すぐには何度もつなぎ直さない
     public override void Refresh()
     {
-        if (_connectedAt is { } at && time.GetElapsedTime(at) < MinConnectInterval) return;
+        if (Volatile.Read(ref _connectedAt) is not 0 and var at && time.GetElapsedTime(at) < MinConnectInterval) return;
         base.Refresh();
     }
 
     protected override async Task<Uri> PrepareAsync(ClientWebSocketOptions options, CancellationToken token)
     {
-        _connectedAt = time.GetTimestamp();
+        Volatile.Write(ref _connectedAt, time.GetTimestamp());
         await RefreshTokenIfNeededAsync(token);
         using var response = await SendAsync("server/list/", token);
         response.EnsureSuccessStatusCode();
-        _clock = (ServerTime(response), time.GetTimestamp());
+        _clock.Set(ServerTime(response), isExact: false);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
         var server = MessageParser.Items(document.RootElement, "servers").Select(s => s.ValueKind == JsonValueKind.String ? s.GetString() : null)
             .FirstOrDefault(s => Uri.TryCreate(s, UriKind.Absolute, out var uri) && (uri.Scheme == "wss" || uri.IsLoopback))

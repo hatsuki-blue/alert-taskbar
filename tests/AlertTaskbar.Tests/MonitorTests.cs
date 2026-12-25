@@ -203,6 +203,14 @@ public class MonitorTests
     }
 
     [Fact]
+    public void CountdownOfAnEewFromHistoryStartsFromNow()
+    {
+        // 配信元が 05:58:10.5 に受け取った速報を、起動したばかりのアプリが 05:58:18 に取りに行った。到達予想は 05:58:25
+        _monitor.HandleHistory([Samples.Eew(Samples.EewJson("eew", "E", 1, areas: ChibaArea()))], new(2026, 12, 25, 5, 58, 18, TimeSpan.FromHours(9)));
+        Assert.Equal(7, _monitor.ActiveEew!.ArrivalAt(_monitor.Home, _time).Seconds);
+    }
+
+    [Fact]
     public void DrillDoesNotStayInHistoryNorBlockRealEew()
     {
         _monitor.HandleDrill(Samples.Eew(Samples.EewJson("d", "DRILL", 1, areas: ChibaArea())));

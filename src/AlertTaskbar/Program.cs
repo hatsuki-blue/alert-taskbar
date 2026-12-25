@@ -29,7 +29,7 @@ internal static class Program
         [
             _ => new P2pQuakeClient(
                 UriArgument(args, "--ws") ?? P2pQuakeClient.DefaultSocketUri,
-                UriArgument(args, "--api") ?? P2pQuakeClient.DefaultApiBaseUri),
+                UriArgument(args, "--api") ?? P2pQuakeClient.DefaultApiBaseUri, TimeProvider.System),
             monitor => new WolfxClient(
                 UriArgument(args, "--wolfx-ws") ?? WolfxClient.DefaultSocketUri,
                 UriArgument(args, "--wolfx-api") ?? WolfxClient.DefaultApiBaseUri, monitor.HasReport, TimeProvider.System),

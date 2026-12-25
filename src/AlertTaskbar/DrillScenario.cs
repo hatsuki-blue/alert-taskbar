@@ -52,7 +52,7 @@ internal static class DrillScenario
             {
                 var now = DateTimeOffset.UtcNow.ToOffset(jst);
                 EewArea[] areas = step.To > 0
-                    ? [new EewArea(home.Pref, home.Area, step.From, step.To, EewArrival.Expected, start.AddSeconds(step.Arrival))]
+                    ? [new EewArea(home.Pref, home.Area, step.From, step.To, EewArrival.Expected, start.AddSeconds(step.Arrival)) { IsWarned = step.IsWarning }]
                     : [];
                 return new EewReport($"{eventId}-{serial}", now, eventId, serial, now, false, false, origin,
                     Source(step.Magnitude, step.Depth, step.DistanceKm), areas)

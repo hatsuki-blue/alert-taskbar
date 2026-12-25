@@ -34,11 +34,27 @@ internal static class Palette
     /// <summary>文字列が幅に収まる大きさのフォント。長いときだけ、元の大きさの6割まで縮める。</summary>
     public static Font FittingFont(Graphics g, string text, float pixels, FontStyle style, float width)
     {
-        var font = Font(pixels, style);
-        var measured = g.MeasureString(text, font).Width;
-        if (measured <= width) return font;
-        font.Dispose();
-        return Font(pixels * Math.Max(0.6f, width / measured * 0.98f), style);
+        var (size, smallest) = (pixels, pixels * 0.6f);
+        while (true)
+        {
+            var font = Font(size, style);
+            var measured = g.MeasureString(text, font).Width;
+            if (measured <= width || size <= smallest) return font;
+            font.Dispose();
+            // 文字の幅は大きさに正確には比例しない。計算だけで決めると最後の1文字が欠けることがあるので、収まるまで確かめる
+            size = Math.Max(smallest, size * Math.Min(0.98f, width / measured));
+        }
+    }
+
+    /// <summary>折り返した文章が枠の高さに収まる大きさのフォント。長いときだけ、元の大きさの7割まで縮める。</summary>
+    public static Font FittingFont(Graphics g, string text, float pixels, FontStyle style, SizeF area)
+    {
+        for (var ratio = 1f; ; ratio -= 0.05f)
+        {
+            var font = Font(pixels * ratio, style);
+            if (ratio <= 0.7f || g.MeasureString(text, font, (int)area.Width).Height <= area.Height) return font;
+            font.Dispose();
+        }
     }
 
     /// <summary>震度の数字入りの角丸バッジ。「5弱」などは数字を大きく、強弱を小さく描く。</summary>

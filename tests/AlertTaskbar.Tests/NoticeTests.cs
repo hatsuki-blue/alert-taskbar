@@ -260,6 +260,49 @@ public class NoticeMonitorTests
     }
 
     [Fact]
+    public void AlertsAgainWhenTheExpectedHeightRises()
+    {
+        var minute = 0;
+        void Issue(TsunamiGrade grade, string height) => _monitor.Handle(new TsunamiReport($"h{minute}", null, _time.GetUtcNow().AddMinutes(minute++),
+            [new TsunamiArea("岩手県", grade, height, null, "")]));
+        Issue(TsunamiGrade.MajorWarning, "5m");
+        Issue(TsunamiGrade.MajorWarning, "5m");
+        Assert.Single(_alerts);
+        Issue(TsunamiGrade.MajorWarning, "10m");
+        Issue(TsunamiGrade.MajorWarning, "10m超");
+        Assert.Equal([TsunamiChange.Raised, TsunamiChange.Raised, TsunamiChange.Raised], _alerts.Select(a => a.Change));
+        Issue(TsunamiGrade.MajorWarning, "巨大"); // 言い回しが変わっただけ
+        Issue(TsunamiGrade.MajorWarning, "5m");
+        Assert.Equal(3, _alerts.Count);
+        Issue(TsunamiGrade.Warning, "3m");
+        Assert.Equal(TsunamiChange.Lowered, _alerts[^1].Change);
+    }
+
+    [Theory]
+    [InlineData("巨大", 11)]
+    [InlineData("10m超", 11)]
+    [InlineData("10m", 10)]
+    [InlineData("高い", 3)]
+    [InlineData("3m", 3)]
+    [InlineData("0.2m未満", 0.2)]
+    [InlineData("", 0)]
+    public void ReadsHeights(string text, double meters) => Assert.Equal(meters, new TsunamiArea("岩手県", TsunamiGrade.Watch, text, null, "").HeightMeters);
+
+    [Fact]
+    public void OwnCoastMattersMoreThanHeavierWarningsElsewhere()
+    {
+        _monitor.NotifyAll = true;
+        _monitor.Home = Samples.Catalog.Find("高知県", "高知市");
+        var iwate = new TsunamiArea("岩手県", TsunamiGrade.MajorWarning, "5m", null, "");
+        void Issue(int minute, params TsunamiArea[] areas) => _monitor.Handle(new TsunamiReport($"o{minute}", null, _time.GetUtcNow().AddMinutes(minute), areas));
+        Issue(0, iwate);
+        Issue(1, iwate, new TsunamiArea("高知県", TsunamiGrade.Watch, "1m", null, "")); // 近くにも注意報が加わった
+        Issue(2, iwate); // 近くだけ解除された
+        Issue(3);
+        Assert.Equal([(TsunamiChange.Raised, null), (TsunamiChange.Raised, TsunamiGrade.Watch), (TsunamiChange.Lifted, null), (TsunamiChange.Lifted, null)], _alerts);
+    }
+
+    [Fact]
     public void ChangingHomeDuringAWarningAlertsForTheNewPlace()
     {
         _monitor.Home = Samples.Catalog.Find("高知県", "高知市");
@@ -391,12 +434,27 @@ public class EewUrgencyTests
         var area = new EewArea("千葉県", "千葉県北西部", 45, 50, EewArrival.Expected, received.AddSeconds(30));
         var report = new EewReport("e", received, "E", 1, received, false, false, received.AddSeconds(-10), Hypocenter.None, [area]);
         var status = new EewStatus(report, area, false, time.GetTimestamp());
-        Assert.True(status.IsUrgent(time));
-        Assert.False((status with { Local = null }).IsUrgent(time)); // 現在地が対象外
-        Assert.False((status with { Report = report with { IsCancelled = true } }).IsUrgent(time));
+        Assert.True(status.IsUrgent(Samples.Chiba, time));
+        Assert.False((status with { Local = null }).IsUrgent(Samples.Chiba, time)); // 現在地が対象外
+        Assert.False((status with { Report = report with { IsCancelled = true } }).IsUrgent(Samples.Chiba, time));
         time.Advance(TimeSpan.FromSeconds(49));
-        Assert.True(status.IsUrgent(time)); // 揺れている最中
+        Assert.True(status.IsUrgent(Samples.Chiba, time)); // 揺れている最中
         time.Advance(TimeSpan.FromSeconds(2));
-        Assert.False(status.IsUrgent(time));
+        Assert.False(status.IsUrgent(Samples.Chiba, time));
+    }
+
+    [Fact]
+    public void EstimatesTheArrivalWhenTheSourceDoesNotStateIt()
+    {
+        var time = new FakeTimeProvider();
+        var received = new DateTimeOffset(2026, 12, 25, 5, 58, 10, TimeSpan.FromHours(9));
+        var area = new EewArea("", "千葉県北西部", 45, 50, EewArrival.Unstated, null);
+        var report = new EewReport("e", received, "E", 1, received, false, false, received.AddSeconds(-10), new Hypocenter("福島県沖", 37.7, 141.8, 50, 7.4), [area]);
+        var status = new EewStatus(report, area, false, time.GetTimestamp()); // 約270km。揺れが届くのは約60秒後
+        time.Advance(TimeSpan.FromSeconds(50));
+        Assert.Equal(ArrivalKind.Estimate, status.ArrivalAt(Samples.Chiba, time).Kind);
+        Assert.True(status.IsUrgent(Samples.Chiba, time));
+        time.Advance(TimeSpan.FromSeconds(60));
+        Assert.False(status.IsUrgent(Samples.Chiba, time));
     }
 }
