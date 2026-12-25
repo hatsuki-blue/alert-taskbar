@@ -31,6 +31,16 @@ internal static class Palette
     public static Font Font(float pixels, FontStyle style = FontStyle.Regular) =>
         new("Yu Gothic UI", pixels, style, GraphicsUnit.Pixel);
 
+    /// <summary>文字列が幅に収まる大きさのフォント。長いときだけ、元の大きさの6割まで縮める。</summary>
+    public static Font FittingFont(Graphics g, string text, float pixels, FontStyle style, float width)
+    {
+        var font = Font(pixels, style);
+        var measured = g.MeasureString(text, font).Width;
+        if (measured <= width) return font;
+        font.Dispose();
+        return Font(pixels * Math.Max(0.6f, width / measured * 0.98f), style);
+    }
+
     /// <summary>震度の数字入りの角丸バッジ。「5弱」などは数字を大きく、強弱を小さく描く。</summary>
     public static void DrawBadge(Graphics g, RectangleF bounds, int scale)
     {

@@ -12,8 +12,8 @@ internal sealed class SettingsForm : Form
     public static readonly (StripSize Size, string Name)[] SizeNames =
     [
         (StripSize.Small, "小（地図なし）"),
-        (StripSize.Standard, "中"),
-        (StripSize.Large, "大（地図を横に広く）"),
+        (StripSize.Standard, "中（地図を小さめに）"),
+        (StripSize.Large, "大"),
     ];
 
     private readonly AreaCatalog _catalog;

@@ -186,7 +186,7 @@ internal sealed class TrayApp : ApplicationContext
         return new StripContent(local?.Scale ?? Intensity.Unknown,
             (latest.IsDrill ? "【訓練】" : "") + latest.LocalText(home, _monitor.Catalog),
             $"{when} {latest.PlaceText} {latest.Hypocenter.MagnitudeText} " +
-            (tsunami ? latest.TsunamiText : latest.IsForeign ? "海外" : "最大" + Intensity.Label(latest.MaxScale)),
+            (tsunami ? latest.DomesticTsunami == "Watch" ? "津波注意報" : "津波警報など" : latest.IsForeign ? "海外" : "最大" + Intensity.Label(latest.MaxScale)),
             IsWarning: tsunami,
             Side: latest.Hypocenter.Location is { } source ? ("震源まで", $"{Geo.DistanceKm(source, home.Location):#,0}km") : null,
             Map: new MapScene(latest.AreaIntensities(_monitor.Catalog), latest.Hypocenter.Location, home));
@@ -207,7 +207,7 @@ internal sealed class TrayApp : ApplicationContext
         var map = new MapScene(eew.AreaIntensities(_monitor.Catalog), hypocenter.Location, _monitor.Home,
             WaveModel.Create(eew.Report, eew.Local, _monitor.Home), eew.TimeSinceOrigin(_time));
         if (eew.Local is not { } local)
-            return new StripContent(eew.MaxScale, $"{drill}緊急地震速報（現在地は対象外）", source, IsWarning: true,
+            return new StripContent(eew.MaxScale, drill + (_strip.HasMap ? "緊急地震速報（警報）" : "緊急地震速報（現在地は対象外）"), source, IsWarning: true,
                 Side: ("現在地は", "対象外"), Map: map);
 
         var arrival = eew.TimeToArrival(_time) switch

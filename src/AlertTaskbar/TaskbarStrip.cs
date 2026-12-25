@@ -22,11 +22,11 @@ internal sealed class TaskbarStrip : Form
         public int Width => TextWidth + SideWidth + MapWidth;
     }
 
-    /// <summary>大きい順。</summary>
+    /// <summary>大きい順。地図は、横に広げても周りの海や陸が増えるだけなので、震源の周辺が入る幅にとどめる。</summary>
     private static readonly StripLayout[] Layouts =
     [
-        new(StripSize.Large, 330, 136, 340),
-        new(StripSize.Standard, 300, 124, 190),
+        new(StripSize.Large, 296, 120, 166),
+        new(StripSize.Standard, 290, 120, 104),
         new(StripSize.Small, 300, 0, 0),
     ];
     private const int ChecksBeforeHiding = 3;
@@ -241,8 +241,8 @@ internal sealed class TaskbarStrip : Form
         var left = badge.Right + 6 * scale;
         var lineHeight = body.Height * 0.47f;
         var top = (size.Height - lineHeight * 2) / 2;
-        using var font1 = Palette.Font(lineHeight * 0.7f, FontStyle.Bold);
-        using var font2 = Palette.Font(lineHeight * 0.62f);
+        using var font1 = Palette.FittingFont(g, _content.Line1, lineHeight * 0.7f, FontStyle.Bold, right - left);
+        using var font2 = Palette.FittingFont(g, _content.Line2, lineHeight * 0.62f, FontStyle.Regular, right - left);
         using var brush1 = new SolidBrush(_content.IsWarning ? (isDarkBack ? Palette.Warning : Color.FromArgb(0xB0, 0x50, 0x00)) : text);
         using var brush2 = new SolidBrush(sub);
         using var format = new StringFormat(StringFormatFlags.NoWrap)
@@ -278,7 +278,7 @@ internal sealed class TaskbarStrip : Form
     private static void DrawSide(Graphics g, RectangleF bounds, (string Caption, string Value) side, Color text, Color sub)
     {
         using var caption = Palette.Font(bounds.Height * 0.235f);
-        using var value = Palette.Font(bounds.Height * 0.56f, FontStyle.Bold);
+        using var value = Palette.FittingFont(g, side.Value, bounds.Height * 0.56f, FontStyle.Bold, bounds.Width);
         using var captionBrush = new SolidBrush(sub);
         using var valueBrush = new SolidBrush(text);
         using var format = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };

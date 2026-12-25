@@ -21,7 +21,6 @@ internal enum StripSize
     /// <summary>地図なし。</summary>
     Small = 0,
     Standard = 1,
-    /// <summary>地図を横に広くとる。</summary>
     Large = 2,
 }
 
