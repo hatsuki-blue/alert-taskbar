@@ -27,7 +27,7 @@
 
 気象庁ホームページのデータは、ほかの経路で届いていないものだけを取りに行きます。地震の直後は、しばらく15秒ごとに確認します。気象庁のホームページに載るまでに時間がかかるため、この経路だけになると、発表から1〜3分ほど遅れます。
 
-[AXIS](https://axis.prioris.jp/) は、無料で登録できる配信サービスです（私的利用か、実験・研究目的に限ります）。設定画面の「緊急地震速報の配信元を追加（AXIS）」で、**使う人がそれぞれ**登録して取得したアクセストークンを入力すると、緊急地震速報の経路が1つ増えます。トークンは PC の中に暗号化して保存し、AXIS への接続にだけ使います。期限が近づくと自動で更新します。AXIS は到達予想時刻を伝えないので、AXIS からしか届いていない間の秒数は、アプリが計算した目安です。
+[AXIS](https://axis.prioris.jp/) は、無料で登録できる配信サービスです（私的利用か、実験・研究目的に限ります）。設定画面の「緊急地震速報の配信元を追加（AXIS）」で、**使う人がそれぞれ**登録して取得したアクセストークンを入力すると、緊急地震速報の経路が1つ増えます。任意の設定で、使わなくてもほかの経路で受信できます。1つのトークンを同時に使えるのは2台までです。トークンは PC の中に暗号化して保存し、AXIS への接続にだけ使います。期限が近づくと自動で更新します。AXIS は到達予想時刻を伝えないので、AXIS からしか届いていない間の秒数は、アプリが計算した目安です。
 
 ## 使い方
 
@@ -54,7 +54,7 @@
 **このアプリだけに頼らないでください。** スマートフォンの緊急速報メールやテレビ・ラジオなどと併用してください。
 
 - 情報は [P2P地震情報](https://www.p2pquake.net/)、[Wolfx Project](https://wolfx.jp/)、[気象庁ホームページ](https://www.jma.go.jp/) からインターネット経由で受信しています。P2P地震情報と Wolfx Project は気象庁の公式サービスではありません。どの経路も遅延・欠落・誤報の可能性があり、配信は保証されていません。
-- **海の近くで強い揺れや長い揺れを感じたら、津波の発表を待たずに避難してください。** 津波の対象は、市区町村の境界から海岸までの距離（注意報は約3km、警報は約10km以内）で判定した目安です。海岸や川の近くにいるときは、対象外でも避難の情報を確認してください。
+- **海の近くで強い揺れや長い揺れを感じたら、津波の発表を待たずに避難してください。** 津波の対象は、海に面した市町村は[気象庁の対応表](https://www.jma.go.jp/jma/kishou/know/jishin/joho/tsunami-yohoku.html)のとおりに判定します。海に面していない市区町村には、海岸から約10km以内なら警報だけを知らせます。海岸や川の近くにいるときは、対象外でも避難の情報を確認してください。
 - 「揺れの報告」は利用者が送ったもので、気象庁の発表ではありません。実際には地震でないこともあります。
 - 震源が近い場合は、速報より先に揺れが届くことがあります。パソコンの電源オフやスリープ中は受信できません。
 - 「揺れの到達」の秒数は、気象庁が区域ごとに発表した到達予想時刻に基づきます。
@@ -87,7 +87,7 @@ dotnet publish src/AlertTaskbar -c Release -r win-x64 --self-contained -p:Publis
 
 - 地震情報・緊急地震速報: 気象庁（[P2P地震情報 JSON API v2](https://www.p2pquake.net/develop/json_api_v2/) と [Wolfx Open API](https://wolfx.jp/docs/open-api) 経由）
 - 地震情報・津波警報・臨時情報の予備の経路: [気象庁ホームページ](https://www.jma.go.jp/bosai/map.html) のデータを加工して表示
-- 津波予報区の海岸線: [気象庁ホームページ](https://www.jma.go.jp/bosai/map.html) の地図データを加工。予報区の名前は [open_quake_sim](https://www.npmjs.com/package/open_quake_sim) 経由で取得した気象庁「津波予報区」GIS データによる
+- 津波予報区の海岸線: [気象庁ホームページ](https://www.jma.go.jp/bosai/map.html) の地図データを加工。市町村との対応は気象庁「津波予報区に対応する沿岸の市町村対応表」（令和8年3月26日時点）、予報区の名前は [open_quake_sim](https://www.npmjs.com/package/open_quake_sim) 経由で取得した気象庁「津波予報区」GIS データによる
 - 揺れの報告の地域コード: [P2P地震情報 EPSP 仕様](https://github.com/p2pquake/epsp-specifications)（MIT License, Copyright (c) 2018 takuya (P2PQuake)）
 - 市区町村の境界: 国土交通省 [国土数値情報 行政区域データ 2025年版](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）を、[japan-choropleth](https://www.npmjs.com/package/japan-choropleth) 経由で取得して加工
 - 地震情報の区域: 気象庁「地震情報／細分区域」GIS データを、[open_quake_sim](https://www.npmjs.com/package/open_quake_sim) 経由で取得して加工

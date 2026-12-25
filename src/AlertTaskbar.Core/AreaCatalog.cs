@@ -197,7 +197,8 @@ public sealed class AreaCatalog
         return inside;
     }
 
-    private static double DistanceSquared((double X, double Y) a, (double X, double Y) b, double x, double y, double shrink)
+    /// <summary>点 (x, y) と線分の距離の2乗。横方向だけ shrink 倍に縮めて測る。</summary>
+    internal static double DistanceSquared((double X, double Y) a, (double X, double Y) b, double x, double y, double shrink)
     {
         double ax = (a.X - x) * shrink, ay = a.Y - y, dx = (b.X - a.X) * shrink, dy = b.Y - a.Y;
         var length = dx * dx + dy * dy;

@@ -62,6 +62,8 @@ public abstract class SocketFeedClient(FeedSource source, Uri? socketUri) : Feed
 {
     /// <summary>つなぎ直しを続けて失敗したときの、間隔の上限。</summary>
     protected virtual TimeSpan MaxRetryDelay => TimeSpan.FromSeconds(15);
+    /// <summary>切り替えのとき、新しい接続と古い接続を一瞬だけ同時に使ってよいか。</summary>
+    protected virtual bool AllowsOverlap => true;
     /// <summary>安定していた接続が切れたとき、つなぎ直すまでに待つ時間。</summary>
     protected virtual TimeSpan FirstRetryDelay => TimeSpan.Zero;
     /// <summary>応答のない接続を見つけるための、呼びかけの間隔と応答を待つ時間。大地震の直後は回線が混むので、短くしすぎない。</summary>
@@ -153,6 +155,8 @@ public abstract class SocketFeedClient(FeedSource source, Uri? socketUri) : Feed
                         return;
                     }
                     token.ThrowIfCancellationRequested();
+                    // 今の接続を閉じて、つなぎ直しに任せる
+                    if (!AllowsOverlap) return;
                     try
                     {
                         // 新しい方がつながってから古い方を閉じ、受信の空白を作らない

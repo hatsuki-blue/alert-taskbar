@@ -30,6 +30,8 @@ public sealed class AxisClient(Uri apiBaseUri, string token, TimeProvider time) 
     /// <summary>更新を頼んでよいか。1日1回までに抑えるために使う。</summary>
     public Func<bool> MayRefreshToken { get; init; } = () => true;
 
+    // 1つのトークンで同時につなげるのは2本まで。2台で使う人が上限を超えないよう、1台では必ず1本だけにする
+    protected override bool AllowsOverlap => false;
     protected override TimeSpan MaxRetryDelay => TimeSpan.FromMinutes(5);
     protected override TimeSpan FirstRetryDelay => TimeSpan.FromSeconds(3);
     protected override (TimeSpan, TimeSpan) KeepAlive => (TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(15));

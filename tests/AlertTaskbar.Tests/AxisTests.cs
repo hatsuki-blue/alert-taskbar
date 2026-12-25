@@ -177,6 +177,21 @@ public class AxisTests : ClientTestBase
     }
 
     [Fact]
+    public async Task NeverUsesTwoConnectionsAtOnce()
+    {
+        var token = Token(DateTimeOffset.UtcNow.AddDays(20));
+        await using var server = CreateServer(token);
+        var client = new AxisClient(server.ApiUri, token, TimeProvider.System) { ConnectionLifetime = TimeSpan.FromMilliseconds(200) };
+        await WithClientAsync(client, async () =>
+        {
+            await UntilAsync(() => server.Connections == 3);
+            // 前の接続を閉じて、切れたことを知らせてから、次につなぐ
+            Assert.Equal([FeedState.Connecting, FeedState.Connected, FeedState.Disconnected, FeedState.Connecting, FeedState.Connected, FeedState.Disconnected],
+                _states.Take(6));
+        });
+    }
+
+    [Fact]
     public async Task SlowsDownWhenConnectionsKeepFailing()
     {
         var token = Token(DateTimeOffset.UtcNow.AddDays(20));

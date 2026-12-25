@@ -133,13 +133,33 @@ public class CoastCatalogTests
     private static Municipality Find(string pref, string name) => Samples.Catalog.Find(pref, name)!;
 
     [Theory]
-    [InlineData("北海道", "釧路市", "北海道太平洋沿岸東部")]
+    [InlineData("北海道", "根室市", "北海道太平洋沿岸東部")]
     [InlineData("岩手県", "宮古市", "岩手県")]
     [InlineData("東京都", "江東区", "東京湾内湾")]
     [InlineData("青森県", "むつ市", "陸奥湾")]
     [InlineData("沖縄県", "石垣市", "宮古島・八重山地方")]
     public void FindsSeasideOfMunicipality(string pref, string name, string coast) =>
         Assert.Contains(coast, Samples.Coasts.SeasideOf(Find(pref, name)));
+
+    [Theory]
+    [InlineData("北海道", "むかわ町", "北海道太平洋沿岸西部")] // 隣の「中部」との境に近い
+    [InlineData("北海道", "浦幌町", "北海道太平洋沿岸中部")]
+    [InlineData("福岡県", "北九州市小倉北区", "福岡県日本海沿岸")]
+    [InlineData("福岡県", "北九州市門司区", "福岡県瀬戸内海沿岸")]
+    [InlineData("三重県", "伊勢市", "三重県南部")]
+    [InlineData("佐賀県", "唐津市", "佐賀県北部")]
+    public void DoesNotMixInTheNeighbouringArea(string pref, string name, string coast) =>
+        Assert.Equal([coast], Samples.Coasts.SeasideOf(Find(pref, name)));
+
+    [Fact]
+    public void PutsTheCoastNearerToTheRegisteredPointFirst()
+    {
+        var yakumo = Find("北海道", "八雲町"); // 太平洋側と日本海側の両方に面する
+        Assert.Equal(["北海道太平洋沿岸西部", "北海道日本海沿岸南部"], Samples.Coasts.SeasideOf(yakumo with { Lat = 42.256, Lon = 140.265 }));
+        Assert.Equal(["北海道日本海沿岸南部", "北海道太平洋沿岸西部"], Samples.Coasts.SeasideOf(yakumo with { Lat = 42.127, Lon = 139.985 }));
+        var report = Report(("北海道太平洋沿岸西部", TsunamiGrade.Watch), ("北海道日本海沿岸南部", TsunamiGrade.Watch));
+        Assert.Equal("北海道日本海沿岸南部", Samples.Coasts.FindLocal(report, yakumo with { Lat = 42.127, Lon = 139.985 })!.Name);
+    }
 
     [Theory]
     [InlineData("長野県", "長野市")]

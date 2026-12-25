@@ -50,12 +50,14 @@ internal sealed class AxisForm : Form
         (AcceptButton, CancelButton) = (save, close);
 
         var layout = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Fill };
-        layout.Controls.Add(CreateNote("AXIS は、無料で登録できる緊急地震速報の配信サービスです。登録すると、ほかの配信元が止まったときの備えになります。\n\n" +
+        layout.Controls.Add(CreateNote("任意の設定です。使わなくても、ほかの配信元で受信できます。\n\n" +
+                                       "AXIS は、非商用なら無料で使える、登録制の緊急地震速報の配信サービスです。ほかの配信元が止まったときの備えになります。\n\n" +
                                        "1. AXIS のページで登録し（GitHub のアカウントが必要です）、チャンネルから「eew」を選びます。\n2. アクセストークンを発行して、下の欄に貼り付けます。"));
         layout.Controls.Add(open);
         layout.Controls.Add(_token);
         layout.Controls.Add(_status);
-        layout.Controls.Add(CreateNote("トークンはパスワードと同じように扱ってください。このパソコンの中に暗号化して保存し、AXIS への接続にだけ使います。"));
+        layout.Controls.Add(CreateNote("1つのトークンを同時に使えるのは2台までです。ほかの人に渡さず、使う人がそれぞれ登録してください。\n" +
+                                       "トークンはこのパソコンの中に暗号化して保存し、AXIS への接続にだけ使います。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
         buttons.Controls.AddRange([save, remove, close]);
         layout.Controls.Add(buttons);
