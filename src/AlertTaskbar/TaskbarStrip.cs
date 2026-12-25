@@ -8,7 +8,10 @@ namespace AlertTaskbar;
 /// <param name="Alert">緊急地震速報の表示中は背景を塗る色。通常は null。</param>
 /// <param name="Side">地図の隣に大きく出す値と、その説明 (例: 揺れの到達 / あと12秒)。</param>
 internal sealed record StripContent(int BadgeScale, string Line1, string Line2, Color? Alert = null, bool IsWarning = false,
-    (string Caption, string Value)? Side = null, MapScene? Map = null);
+    (string Caption, string Value)? Side = null, MapScene? Map = null, StripBadge? Badge = null);
+
+/// <summary>震度の代わりに出す、短い言葉のバッジ。</summary>
+internal sealed record StripBadge(string Text, Color Back, Color Fore);
 
 /// <summary>
 /// タスクバーに表示する帯。タスクバーの子ウィンドウとして組み込むと、スタートメニューやクイック設定を
@@ -372,7 +375,8 @@ internal sealed class TaskbarStrip : NativeWindow, IDisposable
         // 各部の大きさはタスクバーの高さから決めるので、「小さいタスクバー」でも重ならない
         var badgeHeight = body.Height * 0.84f;
         var badge = new RectangleF(5 * scale, (size.Height - badgeHeight) / 2, badgeHeight * 1.18f, badgeHeight);
-        Palette.DrawBadge(g, badge, _content.BadgeScale);
+        if (_content.Badge is { } word) Palette.DrawBadge(g, badge, word);
+        else Palette.DrawBadge(g, badge, _content.BadgeScale);
 
         var right = size.Width - 2 * scale;
         if (HasMap)

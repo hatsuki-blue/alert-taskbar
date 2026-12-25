@@ -4,11 +4,13 @@ namespace AlertTaskbar;
 
 /// <summary>
 /// 「訓練表示」で流す一連の情報。実際と同じ順番で、緊急地震速報の予報から警報に変わる第1報〜第6報、
-/// 震度速報 (区域ごとの震度)、各地の震度と続く。
+/// 震度速報 (区域ごとの震度)、各地の震度と続く。現在地の近くに海岸があれば、最後に津波警報を出す。
 /// </summary>
 internal static class DrillScenario
 {
-    public static readonly TimeSpan ClearAfter = TimeSpan.FromSeconds(50);
+    public static TimeSpan ClearAfter(Municipality home) => TimeSpan.FromSeconds(CoastOf(home) is null ? 50 : 65);
+
+    private static string? CoastOf(Municipality home) => CoastCatalog.Default.SeasideOf(home).FirstOrDefault();
 
     /// <summary>
     /// 予報で始まり、報を重ねるうちに推定が強まって警報に変わる様子。
@@ -39,7 +41,8 @@ internal static class DrillScenario
         }
 
         QuakeReport Observed(string id, QuakeReportType type, Hypocenter hypocenter, ObservedPoint point) =>
-            new($"{eventId}-{id}", start, type, start, start, hypocenter, point.Scale, type == QuakeReportType.DetailScale ? "None" : "Checking", [point]);
+            new($"{eventId}-{id}", start, type, start, start, hypocenter, point.Scale,
+                type != QuakeReportType.DetailScale ? "Checking" : CoastOf(home) is null ? "None" : "Warning", [point]);
 
         var steps = new List<(TimeSpan, Func<FeedMessage>)>();
         for (var i = 0; i < EewSteps.Length; i++)
@@ -66,6 +69,11 @@ internal static class DrillScenario
             new ObservedPoint(home.Pref, home.Area, true, 50))));
         steps.Add((TimeSpan.FromSeconds(33), () => Observed("detail", QuakeReportType.DetailScale, Source(6.9, 30, 96),
             new ObservedPoint(home.Pref, home.City + home.Ward, false, 50))));
+        if (CoastOf(home) is { } coast)
+        {
+            steps.Add((TimeSpan.FromSeconds(42), () => new TsunamiReport($"{eventId}-tsunami", start, DateTimeOffset.UtcNow.ToOffset(jst),
+                [new TsunamiArea(coast, TsunamiGrade.Warning, "3m", start.AddMinutes(20), "")])));
+        }
         return steps;
     }
 }

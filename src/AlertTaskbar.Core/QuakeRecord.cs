@@ -60,13 +60,16 @@ public sealed class QuakeRecord
         report.OccurredAt == OccurredAt &&
         (Hypocenter.Name.Length == 0 || report.Hypocenter.Name.Length == 0 || Hypocenter.Name == report.Hypocenter.Name);
 
-    internal void Add(QuakeReport report)
+    /// <returns>内容を反映したか。同じ種類のより新しい発表 (訂正など) をすでに持っていれば false。</returns>
+    internal bool Add(QuakeReport report)
     {
+        if (_reports.TryGetValue(report.Type, out var known) && known.IssuedAt > report.IssuedAt) return false;
         _reports[report.Type] = report;
         _localCache = null;
         _areaCache = null;
         if (report.Hypocenter.Name.Length > 0) Hypocenter = report.Hypocenter;
         if (report.DomesticTsunami is not ("" or "Unknown")) DomesticTsunami = report.DomesticTsunami;
+        return true;
     }
 
     /// <summary>地図の塗り分け用に、区域ごとの最大震度をまとめたもの。</summary>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -7,18 +8,56 @@ namespace AlertTaskbar.Core;
 
 public enum FeedState { Connecting, Connected, Disconnected }
 
-/// <summary>WebSocket での常時接続。切れたら自動でつなぎ直し、つなぐたびに直前の情報を取りに行く。</summary>
-public abstract class FeedClient(FeedSource source, Uri socketUri) : IDisposable
+/// <summary>1つの配信元からの受信。イベントは受信処理のスレッドで発生する。</summary>
+public abstract class FeedClient(FeedSource source) : IDisposable
 {
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
+    protected static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
+    protected const int MaxMessageBytes = 8 * 1024 * 1024;
+
+    protected HttpClient Http { get; } = new(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All })
+    {
+        Timeout = ConnectTimeout,
+        MaxResponseContentBufferSize = MaxMessageBytes,
+    };
+
+    public FeedSource Source => source;
+
+    public event Action<FeedMessage>? MessageReceived;
+    /// <summary>あとから取りに行った情報と、そのときのサーバー時刻。古いものも含む。</summary>
+    public event Action<IReadOnlyList<FeedMessage>, DateTimeOffset>? HistoryReceived;
+    public event Action<FeedState>? StateChanged;
+
+    /// <summary>止められるまで受信を続ける。</summary>
+    public abstract Task RunAsync(CancellationToken token);
+
+    protected void OnMessage(FeedMessage message) => MessageReceived?.Invoke(message);
+    protected void OnHistory(IReadOnlyList<FeedMessage> messages, DateTimeOffset serverNow) => HistoryReceived?.Invoke(messages, serverNow);
+    protected void OnState(FeedState state) => StateChanged?.Invoke(state);
+
+    /// <summary>届いた内容が壊れているときに起きる例外。</summary>
+    protected static bool IsMalformed(Exception e) =>
+        e is JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException;
+
+    /// <summary>1つのファイルの取得に失敗したか、中身が壊れていたときの例外。</summary>
+    protected static bool IsFetchFailure(Exception e) => IsMalformed(e) || e is HttpRequestException or OperationCanceledException;
+
+    /// <summary>応答を作ったときのサーバー時刻。途中のキャッシュに置かれていた時間も足す。</summary>
+    protected static DateTimeOffset ServerTime(HttpResponseMessage response) =>
+        response.Headers.Date is { } date ? date + (response.Headers.Age ?? TimeSpan.Zero) : DateTimeOffset.UtcNow;
+
+    public void Dispose()
+    {
+        Http.Dispose();
+        GC.SuppressFinalize(this);
+    }
+}
+
+/// <summary>WebSocket での常時接続。切れたら自動でつなぎ直し、つなぐたびに直前の情報を取りに行く。</summary>
+public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedClient(source)
+{
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(15);
     /// <summary>これより長く続いた接続は、正常だったとみなす。</summary>
     private static readonly TimeSpan StableConnection = TimeSpan.FromSeconds(30);
-    private const int MaxMessageBytes = 8 * 1024 * 1024;
-
-    protected HttpClient Http { get; } = new() { Timeout = ConnectTimeout };
-
-    public FeedSource Source => source;
 
     /// <summary>
     /// この時間ごとに新しい接続へ切り替える。長時間の接続が黙って配信対象から外れていても、
@@ -26,22 +65,18 @@ public abstract class FeedClient(FeedSource source, Uri socketUri) : IDisposable
     /// </summary>
     public TimeSpan ConnectionLifetime { get; init; } = TimeSpan.FromMinutes(30);
 
-    public event Action<FeedMessage>? MessageReceived;
-    /// <summary>接続直後に取得した直前の情報と、そのときのサーバー時刻。</summary>
-    public event Action<IReadOnlyList<FeedMessage>, DateTimeOffset>? HistoryReceived;
-    public event Action<FeedState>? StateChanged;
+    /// <summary>届いた1件の電文を解析する。表示に関係ない電文なら空。</summary>
+    protected abstract IReadOnlyList<FeedMessage> Parse(string text);
 
-    /// <summary>届いた1件を解析する。表示に関係ない情報なら null。</summary>
-    protected abstract FeedMessage? Parse(string text);
+    /// <summary>接続する前に出ていた情報を取りに行き、<see cref="FeedClient.HistoryReceived"/> で知らせる。</summary>
+    protected abstract Task FetchHistoryAsync(CancellationToken token);
 
-    protected abstract Task<(IReadOnlyList<FeedMessage> Messages, DateTimeOffset ServerNow)> FetchHistoryAsync(CancellationToken token);
-
-    public async Task RunAsync(CancellationToken token)
+    public override async Task RunAsync(CancellationToken token)
     {
         var failures = 0;
         while (true)
         {
-            StateChanged?.Invoke(FeedState.Connecting);
+            OnState(FeedState.Connecting);
             var startedAt = Stopwatch.GetTimestamp();
             try
             {
@@ -49,10 +84,10 @@ public abstract class FeedClient(FeedSource source, Uri socketUri) : IDisposable
             }
             catch (Exception e) when (!token.IsCancellationRequested)
             {
-                Trace.WriteLine($"{source}: {e.Message}");
+                Trace.WriteLine($"{Source}: {e.Message}");
             }
             token.ThrowIfCancellationRequested();
-            StateChanged?.Invoke(FeedState.Disconnected);
+            OnState(FeedState.Disconnected);
             // 1回目はすぐに、続けて失敗したら間隔を延ばしてつなぎ直す。
             // つながった直後に切られるのが続くときも、配信元に負担をかけないよう間隔を延ばす
             if (Stopwatch.GetElapsedTime(startedAt) > StableConnection) failures = 0;
@@ -70,7 +105,7 @@ public abstract class FeedClient(FeedSource source, Uri socketUri) : IDisposable
             while (true)
             {
                 var receiving = ReceiveAsync(current, token);
-                StateChanged?.Invoke(FeedState.Connected);
+                OnState(FeedState.Connected);
                 await LoadHistoryAsync(token);
 
                 ClientWebSocket? next = null;
@@ -90,7 +125,7 @@ public abstract class FeedClient(FeedSource source, Uri socketUri) : IDisposable
                     catch (Exception e) when (!token.IsCancellationRequested)
                     {
                         // 切り替えに失敗しても、今の接続が生きている限りそのまま使う
-                        Trace.WriteLine($"{source}: 切り替えを見送りました: {e.Message}");
+                        Trace.WriteLine($"{Source}: 切り替えを見送りました: {e.Message}");
                     }
                 }
                 Discard(current, receiving);
@@ -146,12 +181,12 @@ public abstract class FeedClient(FeedSource source, Uri socketUri) : IDisposable
             message.SetLength(0);
             try
             {
-                if (Parse(text) is { } parsed) MessageReceived?.Invoke(parsed);
+                foreach (var parsed in Parse(text)) OnMessage(parsed);
             }
-            catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException)
+            catch (Exception e) when (IsMalformed(e))
             {
                 // 1件が壊れていても受信は続ける
-                Trace.WriteLine($"{source}: 解析できない情報を無視しました: {e.Message}");
+                Trace.WriteLine($"{Source}: 解析できない情報を無視しました: {e.Message}");
             }
         }
     }
@@ -160,74 +195,93 @@ public abstract class FeedClient(FeedSource source, Uri socketUri) : IDisposable
     {
         try
         {
-            var (messages, serverNow) = await FetchHistoryAsync(token);
-            HistoryReceived?.Invoke(messages, serverNow);
+            await FetchHistoryAsync(token);
         }
         catch (Exception e) when (!token.IsCancellationRequested)
         {
             // 直前の情報が取れなくてもリアルタイム受信は続ける
-            Trace.WriteLine($"{source}: 直前の情報を取得できませんでした: {e.Message}");
+            Trace.WriteLine($"{Source}: 直前の情報を取得できませんでした: {e.Message}");
         }
-    }
-
-    /// <summary>応答を作ったときのサーバー時刻。途中のキャッシュに置かれていた時間も足す。</summary>
-    protected static DateTimeOffset ServerTime(HttpResponseMessage response) =>
-        response.Headers.Date is { } date ? date + (response.Headers.Age ?? TimeSpan.Zero) : DateTimeOffset.UtcNow;
-
-    public void Dispose()
-    {
-        Http.Dispose();
-        GC.SuppressFinalize(this);
     }
 }
 
-/// <summary>P2P地震情報 JSON API v2 (https://www.p2pquake.net/develop/json_api_v2/)。地震情報と、緊急地震速報の警報。</summary>
-public sealed class P2pQuakeClient(Uri socketUri, Uri apiBaseUri) : FeedClient(FeedSource.P2pQuake, socketUri)
+/// <summary>
+/// P2P地震情報 JSON API v2 (https://www.p2pquake.net/develop/json_api_v2/)。
+/// 地震情報、緊急地震速報の警報、津波警報・注意報、利用者からの揺れの報告。
+/// </summary>
+public sealed class P2pQuakeClient(Uri socketUri, Uri apiBaseUri) : SocketFeedClient(FeedSource.P2pQuake, socketUri)
 {
     public static readonly Uri DefaultSocketUri = new("wss://api.p2pquake.net/v2/ws");
     public static readonly Uri DefaultApiBaseUri = new("https://api.p2pquake.net/v2/");
 
-    protected override FeedMessage? Parse(string text) => MessageParser.Parse(text);
+    protected override IReadOnlyList<FeedMessage> Parse(string text) => MessageParser.Parse(text) is { } message ? [message] : [];
 
-    protected override async Task<(IReadOnlyList<FeedMessage>, DateTimeOffset)> FetchHistoryAsync(CancellationToken token)
+    protected override async Task FetchHistoryAsync(CancellationToken token)
     {
-        using var response = await Http.GetAsync(new Uri(apiBaseUri, "history?codes=551&codes=556&limit=50"), token);
+        using var response = await Http.GetAsync(new Uri(apiBaseUri, "history?codes=551&codes=552&codes=556&limit=50"), token);
         response.EnsureSuccessStatusCode();
-        return (MessageParser.ParseHistory(await response.Content.ReadAsStringAsync(token)), ServerTime(response));
+        OnHistory(MessageParser.ParseHistory(await response.Content.ReadAsStringAsync(token)), ServerTime(response));
     }
 }
 
-/// <summary>Wolfx Project (https://wolfx.jp/) の緊急地震速報。予報を含むすべての報が届く。</summary>
-public sealed class WolfxClient(Uri socketUri, Uri latestUri, TimeProvider time) : FeedClient(FeedSource.Wolfx, socketUri)
+/// <summary>
+/// Wolfx Project (https://wolfx.jp/) の全種類をまとめた配信。
+/// 予報を含むすべての緊急地震速報と、津波警報・注意報、南海トラフ地震臨時情報など。
+/// </summary>
+public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, TimeProvider time) : SocketFeedClient(FeedSource.Wolfx, socketUri)
 {
-    public static readonly Uri DefaultSocketUri = new("wss://ws-api.wolfx.jp/jma_eew");
-    public static readonly Uri DefaultLatestUri = new("https://api.wolfx.jp/jma_eew.json");
+    public static readonly Uri DefaultSocketUri = new("wss://ws-api.wolfx.jp/all_eew");
+    public static readonly Uri DefaultApiBaseUri = new("https://api.wolfx.jp/");
 
     /// <summary>生存確認で知らされたサーバー時刻と、それを受け取った時点。</summary>
     private (DateTimeOffset ServerTime, long Timestamp)? _clock;
 
     private DateTimeOffset? ServerNow => _clock is { } c ? c.ServerTime + time.GetElapsedTime(c.Timestamp) : null;
 
-    protected override FeedMessage? Parse(string text)
+    protected override IReadOnlyList<FeedMessage> Parse(string text)
     {
         using var document = JsonDocument.Parse(text);
-        if (WolfxParser.ParseHeartbeat(document.RootElement) is { } serverTime)
+        var root = document.RootElement;
+        switch (MessageParser.Text(root, "type"))
         {
-            _clock = (serverTime, time.GetTimestamp());
-            return null;
+            case "heartbeat":
+                if (WolfxParser.ParseHeartbeat(root) is { } serverTime) _clock = (serverTime, time.GetTimestamp());
+                return [];
+            case "jma_eew":
+                var now = ServerNow ?? time.GetUtcNow();
+                // 過去の速報が送り直されても、今の速報として扱わない
+                return WolfxParser.ParseEew(root, now) is { } eew && now - eew.IssuedAt <= QuakeMonitor.EewFreshness ? [eew] : [];
+            case "jma_tsunami":
+                return WolfxParser.ParseTsunami(root) is { } tsunami ? [tsunami] : [];
+            case "jma_special_eq":
+                return [.. WolfxParser.ParseSpecials(root)];
+            case "jma_eqlist":
+                return [new QuakeHint()];
+            default:
+                // 中国の地震情報など、使わない種類
+                return [];
         }
-        var now = ServerNow ?? time.GetUtcNow();
-        var report = WolfxParser.ParseEew(document.RootElement, now);
-        // 過去の速報が送り直されても、今の速報として扱わない
-        return report is null || now - report.IssuedAt > QuakeMonitor.EewFreshness ? null : report;
     }
 
-    protected override async Task<(IReadOnlyList<FeedMessage>, DateTimeOffset)> FetchHistoryAsync(CancellationToken token)
+    // それぞれ届いたものから順に知らせ、どれかが取れなくてもほかは使えるようにする
+    protected override Task FetchHistoryAsync(CancellationToken token) => Task.WhenAll(
+        LoadAsync("jma_eew.json", (root, now) => WolfxParser.ParseEew(root, now) is { } eew ? [eew] : [], token),
+        LoadAsync("jma_tsunami.json", (root, _) => WolfxParser.ParseTsunami(root) is { } tsunami ? [tsunami] : [], token),
+        LoadAsync("jma_special_eq.json", (root, _) => [.. WolfxParser.ParseSpecials(root)], token));
+
+    private async Task LoadAsync(string path, Func<JsonElement, DateTimeOffset, IReadOnlyList<FeedMessage>> parse, CancellationToken token)
     {
-        using var response = await Http.GetAsync(latestUri, token);
-        response.EnsureSuccessStatusCode();
-        var now = ServerNow ?? ServerTime(response);
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
-        return (WolfxParser.ParseEew(document.RootElement, now) is { } report ? [report] : [], now);
+        try
+        {
+            using var response = await Http.GetAsync(new Uri(apiBaseUri, path), token);
+            response.EnsureSuccessStatusCode();
+            var now = ServerNow ?? ServerTime(response);
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            OnHistory(parse(document.RootElement, now), now);
+        }
+        catch (Exception e) when (!token.IsCancellationRequested && IsFetchFailure(e))
+        {
+            Trace.WriteLine($"{Source}: {path} を取得できませんでした: {e.Message}");
+        }
     }
 }

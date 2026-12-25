@@ -26,6 +26,8 @@ internal sealed class FakeServer : IAsyncDisposable
     public int Port { get; }
     public string History { get; }
     public ConcurrentQueue<string> Requests { get; } = [];
+    /// <summary>パスの終わりごとの応答。ここにないものには <see cref="History"/> を返す。null なら 500 を返す。</summary>
+    public ConcurrentDictionary<string, string?> Files { get; } = [];
     public int Connections { get; private set; }
     public bool RejectSockets { get; set; }
     public Uri SocketUri => new($"ws://127.0.0.1:{Port}/v2/ws");
@@ -65,10 +67,25 @@ internal sealed class FakeServer : IAsyncDisposable
             else
             {
                 Requests.Enqueue(context.Request.RawUrl!);
-                context.Response.OutputStream.Write(Encoding.UTF8.GetBytes(History));
+                Respond(context);
                 context.Response.Close();
             }
         }
+    }
+
+    private void Respond(HttpListenerContext context)
+    {
+        var path = context.Request.Url!.AbsolutePath;
+        var body = Files.Where(f => path.EndsWith(f.Key, StringComparison.Ordinal)).Select(f => f.Value).DefaultIfEmpty(History).First();
+        if (body is null)
+        {
+            context.Response.StatusCode = 500;
+            return;
+        }
+        var tag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(body)))[..16]}\"";
+        context.Response.Headers["ETag"] = tag;
+        if (context.Request.Headers["If-None-Match"] == tag) context.Response.StatusCode = 304;
+        else context.Response.OutputStream.Write(Encoding.UTF8.GetBytes(body));
     }
 
     public async Task SendAsync(string text)
@@ -153,7 +170,7 @@ public class ClientTests
         await WithClientAsync(server, TimeSpan.FromMinutes(1), async () =>
         {
             await UntilAsync(() => _history.Contains("h1"));
-            Assert.Equal("/v2/history?codes=551&codes=556&limit=50", server.Requests.First());
+            Assert.Equal("/v2/history?codes=551&codes=552&codes=556&limit=50", server.Requests.First());
             await server.SendAsync("{ broken");
             await server.SendAsync("""{"code":555,"id":"peers","areas":[]}""");
             await server.SendAsync(Samples.QuakeJson("l1", "ScalePrompt"));
@@ -213,7 +230,7 @@ public class ClientTests
         var serverNow = DateTimeOffset.UtcNow.AddHours(1);
         await using var server = new FakeServer(history: WolfxJson(9, serverNow.AddDays(-1), "yesterday"));
         var received = new ConcurrentQueue<EewReport>();
-        var client = new WolfxClient(server.SocketUri, new Uri(server.ApiUri, "latest"), TimeProvider.System);
+        var client = new WolfxClient(server.SocketUri, server.ApiUri, TimeProvider.System);
         client.MessageReceived += m => received.Enqueue((EewReport)m);
         await WithClientAsync(client, async () =>
         {
@@ -225,6 +242,101 @@ public class ClientTests
             await UntilAsync(() => _live.Contains("wolfx-E-2"));
             Assert.Equal(["wolfx-E-2"], _live);
             Assert.InRange((received.Single().ReceivedAt!.Value - serverNow).TotalSeconds, -0.1, 5);
+        });
+    }
+
+    [Fact]
+    public async Task WolfxDeliversTsunamiAndSpecialNoticesOnOneConnection()
+    {
+        await using var server = new FakeServer(history: "{}");
+        server.Files["jma_tsunami.json"] = Samples.File("wolfx/tsunami_warning.json");
+        server.Files["jma_special_eq.json"] = Samples.File("wolfx/special.json");
+        server.Files["jma_eew.json"] = null; // 1つが取れなくても、ほかは届く
+        await WithClientAsync(new WolfxClient(server.SocketUri, server.ApiUri, TimeProvider.System), async () =>
+        {
+            await UntilAsync(() => _history.Count == 2);
+            Assert.Contains("wolfx-19cf7feac3fcf00d29b3327af9238ab4", _history);
+            var cleared = System.Text.Json.Nodes.JsonNode.Parse(Samples.File("wolfx/tsunami_cleared.json"))!;
+            cleared["type"] = "jma_tsunami";
+            await server.SendAsync("""{"type":"cenc_eqlist","No1":{}}""");
+            await server.SendAsync("""{"type":"jma_tsunami","status":"active","trusted":true}""");
+            await server.SendAsync(cleared.ToJsonString());
+            await UntilAsync(() => !_live.IsEmpty);
+            Assert.Equal(["wolfx-78979e8e5aaffa7b452f220323887d41"], _live);
+        });
+    }
+
+    private static JmaClient CreateJma(FakeServer server, Func<QuakeReportType, DateTimeOffset, DateTimeOffset, bool>? hasReport = null) =>
+        new(server.ApiUri, hasReport ?? ((_, _, _) => false), TimeProvider.System)
+        {
+            StartDelay = TimeSpan.Zero, Interval = TimeSpan.FromMilliseconds(60), HurryInterval = TimeSpan.FromMilliseconds(20),
+        };
+
+    private static FakeServer CreateJmaServer()
+    {
+        var server = new FakeServer();
+        server.Files["quake/data/list.json"] = Samples.File("jma/quake_list.json");
+        server.Files["tsunami/data/list.json"] = Samples.File("jma/tsunami_list.json");
+        server.Files["VXSE51_0.json"] = Samples.File("jma/quake_prompt.json");
+        server.Files["VXSE5k_1.json"] = Samples.File("jma/quake_detail.json");
+        server.Files["VXSE52_0.json"] = "{}";
+        server.Files["VXSE5e_2.json"] = "{}";
+        server.Files["VYSE60_0.json"] = Samples.File("jma/subsequent.json");
+        server.Files["VTSE41_0.json"] = Samples.File("jma/tsunami_forecast.json");
+        return server;
+    }
+
+    [Fact]
+    public async Task JmaFetchesOnlyWhatOtherSourcesMissed()
+    {
+        await using var server = CreateJmaServer();
+        // 各地の震度だけが、ほかの配信元から届いていない
+        await WithClientAsync(CreateJma(server, (type, _, _) => type != QuakeReportType.DetailScale), async () =>
+        {
+            await UntilAsync(() => server.Requests.Count(r => r.EndsWith("list.json")) > 8);
+            Assert.Equal(["jma-20261218220055_20261218215508_VTSE41_0.json", "jma-20261219001517_20261219001500_VYSE60_0.json",
+                "jma-20261225171137_20261225170909_VXSE5k_1.json"], _history.Order());
+            // 一度取ったものは、二度と取りに行かない
+            Assert.Equal(3, server.Requests.Count(r => !r.EndsWith("list.json")));
+            Assert.Equal([FeedState.Connecting, FeedState.Connected], _states.Distinct());
+        });
+    }
+
+    [Fact]
+    public async Task JmaRetriesFailedFilesAFewTimesAndRecovers()
+    {
+        await using var server = CreateJmaServer();
+        server.Files["VXSE5k_1.json"] = null;
+        server.Files["VTSE41_0.json"] = "{ broken";
+        await WithClientAsync(CreateJma(server), async () =>
+        {
+            await UntilAsync(() => server.Requests.Count(r => r.EndsWith("list.json")) > 12);
+            Assert.Equal(3, server.Requests.Count(r => r.EndsWith("VXSE5k_1.json")));
+            Assert.Equal(3, server.Requests.Count(r => r.EndsWith("VTSE41_0.json")));
+            Assert.Contains("jma-20261225080306_20261225080035_VXSE51_0.json", _history);
+
+            server.Files["quake/data/list.json"] = null;
+            await UntilAsync(() => _states.Last() == FeedState.Disconnected);
+            server.Files["quake/data/list.json"] = "[]";
+            await UntilAsync(() => _states.Last() == FeedState.Connected);
+        });
+    }
+
+    [Fact]
+    public async Task JmaChecksSoonerAfterAnEarthquake()
+    {
+        await using var server = CreateJmaServer();
+        var client = new JmaClient(server.ApiUri, (_, _, _) => true, TimeProvider.System)
+        {
+            StartDelay = TimeSpan.Zero, Interval = TimeSpan.FromMinutes(5), HurryInterval = TimeSpan.FromMilliseconds(20),
+        };
+        await WithClientAsync(client, async () =>
+        {
+            await UntilAsync(() => _states.Contains(FeedState.Connected));
+            await Task.Delay(100);
+            Assert.Equal(2, server.Requests.Count(r => r.EndsWith("list.json")));
+            client.Hurry();
+            await UntilAsync(() => server.Requests.Count(r => r.EndsWith("list.json")) > 8);
         });
     }
 

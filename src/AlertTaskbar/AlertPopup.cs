@@ -16,7 +16,9 @@ internal sealed class AlertPopup : Form
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 200 };
     private EewStatus? _eew;
     private QuakeRecord? _quake;
-    private long _shownAt;
+    /// <summary>津波などのお知らせ。緊急地震速報や地震情報を出している間は後ろで待ち、終わったら再び出す。</summary>
+    private PopupNotice? _notice;
+    private long _shownAt, _noticeSince;
     /// <summary>一覧から選んで開いた表示。自動では閉じず、一覧の隣に出す。</summary>
     private Rectangle? _detailBeside;
     private float _scale = 1;
@@ -74,6 +76,12 @@ internal sealed class AlertPopup : Form
     public void ShowEew(EewStatus status, bool isFirst)
     {
         var eventId = status.Report.EventId;
+        // 津波の発表中は、現在地がこれから揺れるときだけ割り込む。取り消しのお知らせなどで津波警報を隠さない
+        if (_notice is { IsUrgent: true } && !status.IsUrgent(_time))
+        {
+            if (_eew?.Report.EventId == eventId) CloseQuake();
+            return;
+        }
         // 別の地震の、より優先すべき速報を表示している間は割り込ませない
         if (_eew is { } shown && shown.Report.EventId != eventId && _monitor.IsEewActive(shown.Report.EventId) &&
             _monitor.ActiveEew?.Report.EventId != eventId) return;
@@ -88,7 +96,25 @@ internal sealed class AlertPopup : Form
     private void OnUserDismiss()
     {
         if (_eew is { } eew) _dismissed = (eew.Report.EventId, eew.PeakScale);
-        Dismiss();
+        else if (_quake is null) _notice = null;
+        CloseQuake();
+    }
+
+    /// <summary>津波などのお知らせを出す。緊急地震速報の表示中は、終わるのを待ってから出す。</summary>
+    /// <param name="list">一覧から選んで開いたときの、一覧の位置。</param>
+    public void ShowNotice(PopupNotice notice, Rectangle? list = null)
+    {
+        (_notice, _noticeSince) = (notice, _time.GetTimestamp());
+        if (notice.IsUrgent && _eew?.IsUrgent(_time) == false) _eew = null;
+        // 新しく届いたお知らせを、先に出ていた地震情報より優先する
+        if (_eew is null) (_quake, _detailBeside) = (null, list);
+        Present();
+    }
+
+    /// <summary>表示中のお知らせと同じ種類の続報なら、内容を差し替える。</summary>
+    public void UpdateNotice(PopupNotice notice)
+    {
+        if (_notice?.Key == notice.Key) _notice = notice;
     }
 
     /// <summary>一覧で選んだ地震を、一覧の左隣に表示する。警報の表示中は警報を優先する。</summary>
@@ -103,13 +129,16 @@ internal sealed class AlertPopup : Form
 
     public void CloseDetail()
     {
-        if (_detailBeside is not null) Dismiss();
+        if (_detailBeside is null) return;
+        if (_quake is null) _notice = null;
+        CloseQuake();
     }
 
     /// <summary>訓練が終わったら、訓練の表示も一緒に片付ける。</summary>
     public void CloseDrill()
     {
-        if (_eew is { IsDrill: true } || _quake is { IsDrill: true }) Dismiss();
+        if (_notice is { IsDrill: true }) _notice = null;
+        if (_eew is { IsDrill: true } || _quake is { IsDrill: true } || (Visible && _eew is null && _quake is null)) CloseQuake();
     }
 
     public void ShowQuake(QuakeRecord record)
@@ -127,9 +156,15 @@ internal sealed class AlertPopup : Form
         if (Visible) Invalidate();
     }
 
-    public void Dismiss()
+    /// <summary>緊急地震速報と地震情報を閉じる。後ろで待っているお知らせがあれば、それを出す。</summary>
+    private void CloseQuake()
     {
         (_eew, _quake, _detailBeside) = (null, null, null);
+        if (_notice is not null)
+        {
+            Present();
+            return;
+        }
         _timer.Stop();
         Hide();
     }
@@ -162,18 +197,23 @@ internal sealed class AlertPopup : Form
     {
         if (_eew is { } eew)
         {
-            if (_monitor.IsEewActive(eew.Report.EventId))
+            if (_monitor.IsEewActive(eew.Report.EventId) && (_notice is not { IsUrgent: true } || eew.IsUrgent(_time)))
             {
                 Invalidate();
                 return;
             }
             _eew = null;
-            if (_quake is null) Dismiss();
+            if (_quake is null) CloseQuake();
             else Present();
         }
-        else if (_detailBeside is null && _time.GetElapsedTime(_shownAt) > QuakeDisplayTime)
+        else if (_quake is not null)
         {
-            Dismiss();
+            if (_detailBeside is null && _time.GetElapsedTime(_shownAt) > QuakeDisplayTime) CloseQuake();
+        }
+        else if (_notice is { } notice && _time.GetElapsedTime(_noticeSince) > notice.DisplayTime)
+        {
+            _notice = null;
+            CloseQuake();
         }
     }
 
@@ -185,6 +225,42 @@ internal sealed class AlertPopup : Form
         g.ScaleTransform(_scale, _scale);
         if (_eew is { } eew) DrawEew(g, eew);
         else if (_quake is { } quake) DrawQuake(g, quake);
+        else if (_notice is { } notice) DrawNotice(g, notice);
+    }
+
+    private void DrawNotice(Graphics g, PopupNotice notice)
+    {
+        DrawHeader(g, notice.Back, Color.White, notice.Title, notice.Note);
+        if (notice.Map is null)
+        {
+            // 文章が中心のお知らせ
+            var y = 56;
+            if (notice.Headline.Length > 0)
+            {
+                DrawText(g, notice.Headline, 20, FontStyle.Bold, Palette.Warning, 20, y, 400, 30);
+                y += 34;
+            }
+            DrawText(g, notice.Advice, 15, FontStyle.Bold, Palette.Text, 20, y, 400, 46, wrap: true);
+            y += 52;
+            DrawText(g, notice.Body, 12.5f, FontStyle.Regular, Palette.SubText, 20, y, 400, MapTop + MapHeight - y - 6, wrap: true);
+        }
+        else
+        {
+            var left = 20;
+            if (notice.Badge is { } badge)
+            {
+                Palette.DrawBadge(g, new RectangleF(20, 60, 86, 72), badge);
+                left = 122;
+            }
+            var width = 428 - left;
+            DrawText(g, notice.Caption, 13, FontStyle.Regular, Palette.SubText, left, 56, width, 20);
+            DrawText(g, notice.Headline, 19, FontStyle.Bold, Palette.Text, left, 76, width, 30);
+            DrawText(g, notice.Emphasis, 17, FontStyle.Bold, Palette.Warning, left, 106, width, 28);
+            DrawText(g, notice.Advice, 14, FontStyle.Bold, Palette.Text, 20, 144, 408, 24);
+            DrawText(g, notice.Detail, 12.5f, FontStyle.Regular, Palette.SubText, 20, 172, 408, 22);
+            DrawMap(g, notice.Map);
+        }
+        DrawFooter(g, notice.IsDrill);
     }
 
     private void DrawEew(Graphics g, EewStatus eew)
@@ -265,7 +341,7 @@ internal sealed class AlertPopup : Form
     {
         using var brush = new SolidBrush(back);
         g.FillRectangle(brush, 0, 0, LogicalSize.Width, 44);
-        DrawText(g, title, 18, FontStyle.Bold, fore, 16, 8, 290, 28);
+        DrawText(g, title, 18, FontStyle.Bold, fore, 16, 8, 296, 28);
         DrawText(g, note, 13, FontStyle.Regular, fore, 270, 11, 154, 22, StringAlignment.Far);
     }
 
@@ -282,7 +358,7 @@ internal sealed class AlertPopup : Form
     {
         using var font = Palette.Font(size, style);
         using var brush = new SolidBrush(color);
-        using var format = new StringFormat(wrap ? 0 : StringFormatFlags.NoWrap)
+        using var format = new StringFormat(wrap ? StringFormatFlags.LineLimit : StringFormatFlags.NoWrap)
         {
             Alignment = alignment,
             LineAlignment = wrap ? StringAlignment.Near : StringAlignment.Center,

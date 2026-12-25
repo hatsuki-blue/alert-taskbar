@@ -13,6 +13,10 @@ internal static class AlertSound
         [.. Enumerable.Repeat<(double, double)[]>([(988, 0.12), (1319, 0.12), (988, 0.12), (1319, 0.22), (0, 0.18)], 4).SelectMany(x => x)]);
     private static readonly byte[] QuakeWave = CreateWave([(784, 0.14), (0, 0.03), (1047, 0.32)]);
 
+    private static readonly byte[] TsunamiWave = CreateWave(
+        [.. Enumerable.Repeat<(double, double)[]>([(440, 0.45), (659, 0.45), (0, 0.15)], 4).SelectMany(x => x)]);
+
+    public static void PlayTsunami() => Play(TsunamiWave);
     public static void PlayEew() => Play(EewWave);
     public static void PlayQuake() => Play(QuakeWave);
 

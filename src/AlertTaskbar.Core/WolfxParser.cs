@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace AlertTaskbar.Core;
 
-/// <summary>Wolfx Project の緊急地震速報 (https://wolfx.jp/docs/open-api) を解析する。</summary>
+/// <summary>Wolfx Project の緊急地震速報・津波情報・臨時情報 (https://wolfx.jp/docs/open-api) を解析する。</summary>
 public static class WolfxParser
 {
     /// <summary>接続の生存確認。サーバーの現在時刻が入っている。</summary>
@@ -37,6 +37,45 @@ public static class WolfxParser
             IsAssumed = isAssumed,
             ForecastMaxScale = Intensity.Parse(MessageParser.Text(root, "MaxIntensity")),
         };
+    }
+
+    /// <summary>津波の発表。配信元が内容を確認できていないときは null。</summary>
+    public static TsunamiReport? ParseTsunami(JsonElement root)
+    {
+        var report = MessageParser.Child(root, "report");
+        // 状態が「不明」のものは、解除されたという意味ではないので使わない
+        if (!MessageParser.Flag(root, "trusted") || MessageParser.Text(root, "status") is not ("active" or "forecast_only" or "cleared" or "expired" or "none_reported") ||
+            (MessageParser.IsoTime(report, "issuedAt") ?? MessageParser.IsoTime(report, "time")) is not { } issuedAt) return null;
+
+        return new TsunamiReport("wolfx-" + MessageParser.Text(report, "id"), issuedAt, issuedAt,
+        [
+            .. MessageParser.Items(root, "areas").Select(a =>
+            {
+                var first = MessageParser.Child(a, "firstWave");
+                return new TsunamiArea(MessageParser.Text(a, "name"), MessageParser.Text(a, "level") switch
+                {
+                    "major_warning" => TsunamiGrade.MajorWarning,
+                    "warning" => TsunamiGrade.Warning,
+                    "advisory" => TsunamiGrade.Watch,
+                    "forecast" => TsunamiGrade.Forecast,
+                    _ => TsunamiGrade.None,
+                }, MessageParser.TsunamiHeight(MessageParser.Text(MessageParser.Child(a, "maxWave"), "text")),
+                    MessageParser.IsoTime(first, "time"), MessageParser.Text(first, "condition"));
+            }).Where(a => a.Grade > TsunamiGrade.None),
+        ]);
+    }
+
+    /// <summary>臨時情報など。毎月の定例解説のような、注意を呼びかけるものではない発表は含めない。</summary>
+    public static IEnumerable<SpecialReport> ParseSpecials(JsonElement root)
+    {
+        foreach (var r in MessageParser.Items(root, "reports"))
+        {
+            if (JmaParser.SpecialKindOf(MessageParser.Text(r, "product")) is not { } kind ||
+                (MessageParser.IsoTime(r, "issuedAt") ?? MessageParser.IsoTime(r, "time")) is not { } issuedAt) continue;
+            yield return new SpecialReport("wolfx-" + MessageParser.Text(r, "id"), issuedAt, kind, issuedAt,
+                MessageParser.Text(r, "title"), MessageParser.Text(r, "label"), MessageParser.Text(r, "text"),
+                MessageParser.Text(r, "status") == "cancelled");
+        }
     }
 
     private static Hypocenter ParseHypocenter(JsonElement root)

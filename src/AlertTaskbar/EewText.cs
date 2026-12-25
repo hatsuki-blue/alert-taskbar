@@ -5,7 +5,7 @@ namespace AlertTaskbar;
 /// <summary>緊急地震速報の内容を、帯とポップアップで同じ言い回しにするための文章。</summary>
 internal static class EewText
 {
-    public const string Credit = "情報源: 気象庁（P2P地震情報・Wolfx Project 経由）";
+    public const string Credit = "情報源: 気象庁（P2P地震情報・Wolfx Project も経由）";
 
     public static readonly Color Forecast = Color.FromArgb(0xB4, 0x53, 0x09);
 

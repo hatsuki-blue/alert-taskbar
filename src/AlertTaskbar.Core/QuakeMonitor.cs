@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace AlertTaskbar.Core;
 
 /// <summary>受信した情報をまとめ、登録地点に応じて通知すべきかを判断する。UIスレッドから呼ぶこと。</summary>
@@ -16,6 +18,8 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
     private readonly List<QuakeRecord> _records = [];
     private readonly HashSet<string> _seenIds = [];
     private readonly Queue<string> _seenOrder = new();
+    /// <summary>受け取り済みの地震情報。別の配信元から同じものを取りに行かないために使う。</summary>
+    private readonly ConcurrentDictionary<(QuakeReportType, DateTimeOffset Occurred, DateTimeOffset Issued), byte> _received = [];
 
     public AreaCatalog Catalog => catalog;
     public Municipality? Home { get; set; }
@@ -64,6 +68,10 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
 
     private static int Priority(EewStatus e) =>
         e.Report.IsCancelled ? 0 : e.IsDrill ? 1 : e.Local is not null ? 4 : e.Report.IsWarning ? 3 : 2;
+
+    /// <summary>この地震情報をすでに受け取っているか。どのスレッドから呼んでもよい。</summary>
+    public bool HasReport(QuakeReportType type, DateTimeOffset occurredAt, DateTimeOffset issuedAt) =>
+        _received.ContainsKey((type, occurredAt, issuedAt));
 
     public event Action? Changed;
     private bool _loadingHistory, _changedWhileLoading;
@@ -131,7 +139,12 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
         if (_seenOrder.Count > 500) _seenIds.Remove(_seenOrder.Dequeue());
 
         if (message is EewReport { IsTest: false } eew) ApplyEew(eew, notify, isDrill: false);
-        else if (message is QuakeReport quake) ApplyQuake(quake, notify, isDrill: false);
+        else if (message is QuakeReport quake)
+        {
+            if (_received.Count > 1000) _received.Clear();
+            if (quake.IssuedAt is { } issuedAt) _received[(quake.Type, quake.OccurredAt, issuedAt)] = 0;
+            ApplyQuake(quake, notify, isDrill: false);
+        }
     }
 
     private void ApplyEew(EewReport report, bool notify, bool isDrill)
@@ -232,7 +245,7 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
         var record = _records.FirstOrDefault(r => r.IsDrill == isDrill && r.Accepts(report));
         if (record is not null)
         {
-            record.Add(report);
+            if (!record.Add(report)) return;
         }
         else
         {

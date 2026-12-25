@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Data/areas.json" LogicalName="areas.json" />
+    <EmbeddedResource Include="Data/coasts.json" LogicalName="coasts.json" />
   </ItemGroup>
 </Project>

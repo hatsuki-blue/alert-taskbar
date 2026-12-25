@@ -71,6 +71,23 @@ internal static class Palette
             new RectangleF(bounds.X + bounds.Width * 0.5f, bounds.Y + bounds.Height * 0.12f, bounds.Width * 0.46f, bounds.Height), format);
     }
 
+    /// <summary>短い言葉の入った角丸バッジ。</summary>
+    public static void DrawBadge(Graphics g, RectangleF bounds, StripBadge badge)
+    {
+        using var path = RoundedRectangle(bounds, bounds.Height * 0.18f);
+        using var back = new SolidBrush(badge.Back);
+        using var fore = new SolidBrush(badge.Fore);
+        using var font = FittingFont(g, badge.Text, bounds.Height * 0.62f, FontStyle.Bold, bounds.Width);
+        using var format = new StringFormat(StringFormat.GenericTypographic)
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip,
+        };
+        g.FillPath(back, path);
+        g.DrawString(badge.Text, font, fore, bounds, format);
+    }
+
     public static System.Drawing.Drawing2D.GraphicsPath RoundedRectangle(RectangleF r, float radius)
     {
         var d = radius * 2;

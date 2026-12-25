@@ -51,10 +51,20 @@ internal static class Samples
             areas = areas.Select(a => new { pref = a.Pref, name = a.Name, scaleFrom = a.From, scaleTo = a.To, kindCode = a.Kind, arrivalTime = a.Arrival }),
         });
 
+    public static readonly CoastCatalog Coasts = CoastCatalog.Default;
+
+    public static string File(string path) => System.IO.File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", path));
+
+    public static JsonElement Json(string path)
+    {
+        using var document = JsonDocument.Parse(File(path));
+        return document.RootElement.Clone();
+    }
+
     /// <summary>Wolfx の見本の電文を、発表の1秒後に受信したものとして読み込む。</summary>
     public static EewReport Wolfx(string name)
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", "wolfx", name + ".json")));
+        using var document = JsonDocument.Parse(File($"wolfx/{name}.json"));
         var issuedAt = WolfxParser.ParseEew(document.RootElement, null)!.IssuedAt!.Value;
         return WolfxParser.ParseEew(document.RootElement, issuedAt.AddSeconds(1))!;
     }
