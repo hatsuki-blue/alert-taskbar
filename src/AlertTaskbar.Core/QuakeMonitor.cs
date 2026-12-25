@@ -51,7 +51,7 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
     /// 登録地点に影響するものどうしなら、続報のたびに入れ替わらないよう、これから揺れる中で最も強いものにする。
     /// </summary>
     public EewStatus? ActiveEew => _eews.Values.Where(IsActive).Select(e => e.Status)
-        .OrderByDescending(Priority).ThenByDescending(e => e.IsUrgent(Home, time)).ThenByDescending(e => e.Local?.PeakScale)
+        .OrderByDescending(Priority).ThenByDescending(e => e.IsUrgent(time)).ThenByDescending(e => e.Local?.PeakScale)
         .ThenByDescending(e => e.ReceivedTimestamp).FirstOrDefault();
 
     public bool IsEewActive(string eventId) => _eews.TryGetValue(eventId, out var e) && IsActive(e);
@@ -67,7 +67,7 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
         // 取り消しのお知らせより、実際に揺れたという情報を優先する
         if (status.Report.IsCancelled) return age < CancelDisplayTime && !e.IsFollowedByReport;
         // まだ揺れが届いていない間は、必ず表示を続ける
-        if (status.ArrivalAt(Home, time).Kind is ArrivalKind.Official or ArrivalKind.Estimate) return true;
+        if (status.ArrivalAt(time).Kind == ArrivalKind.Expected) return true;
         return age < EewDisplayTime && !e.IsFollowedByReport;
     }
 

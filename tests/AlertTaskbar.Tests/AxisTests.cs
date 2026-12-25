@@ -74,24 +74,22 @@ public class AxisTests : ClientTestBase
     }
 
     [Fact]
-    public void EstimatesArrivalOnlyWhileNoOtherSourceStatesIt()
+    public void UsesTheArrivalStatedByAnotherSource()
     {
         var time = new FakeTimeProvider();
         var monitor = new QuakeMonitor(Samples.Catalog, time) { Home = Samples.Chiba };
         monitor.HandleLive(Parse(Eew(At), At));
-        var arrival = monitor.ActiveEew!.ArrivalAt(monitor.Home, time);
-        Assert.Equal(ArrivalKind.Estimate, arrival.Kind);
-        Assert.InRange(arrival.Seconds, 5, 25);
+        Assert.Equal(new ArrivalForecast(ArrivalKind.Unstated), monitor.ActiveEew!.ArrivalAt(time));
 
         // 同じ報が P2P地震情報から届いたら、気象庁の到達予想を使う。予報の区域は失わない
         monitor.HandleLive(Samples.Eew(Samples.EewJson("p", "20261225055800", 1,
             areas: ("千葉県", "千葉県北西部", 45, 50, "10", "2026/12/25 05:58:24"))));
-        Assert.Equal(ArrivalKind.Official, monitor.ActiveEew!.ArrivalAt(monitor.Home, time).Kind);
+        Assert.Equal(ArrivalKind.Expected, monitor.ActiveEew!.ArrivalAt(time).Kind);
 
         // 続報が AXIS から先に届いても、分かっている到達予想を引き継ぐ
         monitor.HandleLive(Parse(Eew(At.AddSeconds(3), serial: 5), At.AddSeconds(3)));
         Assert.Equal((FeedSource.Axis, 5), (monitor.ActiveEew!.Report.Source, monitor.ActiveEew.Report.Serial));
-        Assert.Equal(ArrivalKind.Official, monitor.ActiveEew.ArrivalAt(monitor.Home, time).Kind);
+        Assert.Equal(ArrivalKind.Expected, monitor.ActiveEew.ArrivalAt(time).Kind);
         Assert.Equal(3, monitor.ActiveEew.Report.Areas.Count);
     }
 

@@ -65,39 +65,6 @@ public class MapTests
     }
 
     [Fact]
-    public void WaveReachesHomeExactlyWhenCountdownEnds()
-    {
-        var time = new FakeTimeProvider();
-        var monitor = new QuakeMonitor(Samples.Catalog, time) { Home = Samples.Chiba };
-        monitor.HandleLive(Samples.Eew(Samples.EewJson("1", "E", 1, areas: ("千葉", "千葉県北西部", 45, 50, "10", "2026/12/25 05:58:25"))));
-        var eew = monitor.ActiveEew!;
-        var wave = WaveModel.Create(eew.Report, eew.Local, monitor.Home)!;
-        Assert.Equal(10.5, eew.TimeSinceOrigin(time)!.Value.TotalSeconds, 3);
-
-        var distance = Geo.DistanceKm(wave.Epicenter, Samples.Chiba.Location);
-        Assert.True(wave.SWaveRadiusKm(eew.TimeSinceOrigin(time)!.Value) < distance);
-        time.Advance(eew.TimeToArrival(time)!.Value);
-        Assert.Equal(distance, wave.SWaveRadiusKm(eew.TimeSinceOrigin(time)!.Value)!.Value, 1);
-        Assert.True(wave.PWaveRadiusKm(eew.TimeSinceOrigin(time)!.Value) > distance);
-    }
-
-    [Fact]
-    public void WaveIsHiddenUntilItReachesSurfaceOrWhenSourceIsUnknown()
-    {
-        var wave = new WaveModel(Tokyo, 100, 4);
-        Assert.Null(wave.SWaveRadiusKm(TimeSpan.FromSeconds(20)));
-        Assert.NotNull(wave.PWaveRadiusKm(TimeSpan.FromSeconds(20)));
-        Assert.Null(WaveModel.Create(Samples.Eew("""{"code":556,"id":"x"}"""), null, null));
-    }
-
-    [Fact]
-    public void ImplausibleArrivalDoesNotProduceImplausibleSpeed()
-    {
-        var report = Samples.Eew(Samples.EewJson("1", "E", 1, areas: ("千葉", "千葉県北西部", 45, 50, "10", "2026/12/25 05:58:01")));
-        Assert.Equal(5.0, WaveModel.Create(report, report.Areas[0], Samples.Chiba)!.SWaveKmPerSecond);
-    }
-
-    [Fact]
     public void AreaIntensitiesUseMaximumPerArea()
     {
         var record = new QuakeRecord(Samples.Quake(Samples.QuakeJson("1", "DetailScale", points:

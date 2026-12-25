@@ -14,23 +14,12 @@ internal static class EewText
 
     public static Color HeaderColor(EewStatus eew) => eew.Report.IsWarning ? Palette.Eew : Forecast;
 
-    /// <summary>帯の「到達」の欄。時間を示せないときは null。</summary>
-    public static (string Caption, string Value)? Side(ArrivalForecast arrival) => arrival.Kind switch
+    /// <summary>帯の「到達」の欄。現在地の区域に予想が出ていなければ null。</summary>
+    public static (string Caption, string Value)? Side(EewStatus eew, ArrivalForecast arrival) => arrival.Kind switch
     {
-        ArrivalKind.Official => ("揺れの到達", $"あと{arrival.Seconds}秒"),
-        ArrivalKind.Estimate => ("到達の目安", $"約{arrival.Seconds}秒"),
+        ArrivalKind.Expected => ("揺れの到達", $"あと{arrival.Seconds}秒"),
         ArrivalKind.Arrived => ("揺れの到達", "到達"),
-        ArrivalKind.Imminent => ("揺れの到達", "すぐ"),
-        _ => null,
-    };
-
-    /// <summary>ポップアップの地図で、現在地の横に出す短い文。</summary>
-    public static string? HomeNote(ArrivalForecast arrival) => arrival.Kind switch
-    {
-        ArrivalKind.Official => $"あと約{arrival.Seconds}秒",
-        ArrivalKind.Estimate => $"目安 約{arrival.Seconds}秒",
-        ArrivalKind.Arrived => "到達",
-        ArrivalKind.Imminent => "すぐ",
+        ArrivalKind.Unstated => eew.IsLocalStrong ? ("強い揺れに", "警戒") : ("到達予想時刻", "不明"),
         _ => null,
     };
 
@@ -46,12 +35,11 @@ internal static class EewText
         : report.Areas.Count == 0 && report.MaxScale >= 40 ? "各地の予想震度は、まだ発表されていません"
         : "登録した現在地に震度4以上の予想は出ていません";
 
-    public static string Sentence(ArrivalForecast arrival) => arrival.Kind switch
+    public static string Sentence(EewStatus eew, ArrivalForecast arrival) => arrival.Kind switch
     {
-        ArrivalKind.Official => $"揺れの到達まで 約{arrival.Seconds}秒",
-        ArrivalKind.Estimate => $"揺れの到達の目安 約{arrival.Seconds}秒",
-        ArrivalKind.Arrived => "揺れが到達した見込みです",
-        ArrivalKind.Imminent => "すぐに強い揺れが来るおそれ",
+        ArrivalKind.Expected => $"揺れの到達まで 約{arrival.Seconds}秒",
+        ArrivalKind.Arrived => "到達予想時刻を過ぎました",
+        ArrivalKind.Unstated => eew.IsLocalStrong ? "強い揺れに警戒してください" : "到達予想時刻は不明です",
         _ => "",
     };
 }

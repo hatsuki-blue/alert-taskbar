@@ -93,6 +93,13 @@ public sealed class QuakeRecord
                MaxByArea(older, catalog).All(a => areas.GetValueOrDefault(a.Key) >= a.Value);
     }
 
+    /// <summary>
+    /// 揺れを感じうる距離か。すでに起きた地震についての2つの発表が、同じ地震のものか見分けるためだけに使い、画面には出さない。
+    /// M4 で約90km、M5 で約220km、M6 で約590km。
+    /// </summary>
+    private static bool MayBeFelt(double? magnitude, double distanceKm) =>
+        magnitude is { } m && distanceKm <= Math.Pow(10, 0.42 * m + 0.25);
+
     /// <summary>震度速報のあとに出た、震源や各地の震度の発表が、同じ地震のものとみられるか。</summary>
     private static bool IsFollowedBy(QuakeReport prompt, QuakeReport later, AreaCatalog catalog)
     {
@@ -103,7 +110,7 @@ public sealed class QuakeRecord
         if (later.Points.Count > 0) return MaxByArea(later, catalog) is var areas && strongest.All(a => areas.GetValueOrDefault(a) >= strongest.Key);
         // 震源だけの発表なら、その揺れを感じうる距離か
         return later.Hypocenter.Location is { } source &&
-               strongest.All(a => WaveModel.MayBeFelt(later.Hypocenter.Magnitude, a.Rings.SelectMany(r => r).Min(p => Geo.DistanceKm(source, new GeoPoint(p.Y, p.X)))));
+               strongest.All(a => MayBeFelt(later.Hypocenter.Magnitude, a.Rings.SelectMany(r => r).Min(p => Geo.DistanceKm(source, new GeoPoint(p.Y, p.X)))));
     }
 
     /// <returns>内容を反映したか。同じ種類のより新しい発表 (訂正など) をすでに持っていれば false。</returns>

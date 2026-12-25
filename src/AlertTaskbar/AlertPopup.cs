@@ -92,7 +92,7 @@ internal sealed class AlertPopup : Form
     {
         var eventId = status.Report.EventId;
         // 津波の発表中は、現在地がこれから揺れるときだけ割り込む。取り消しのお知らせなどで津波警報を隠さない
-        if (_notice is { IsUrgent: true } && !status.IsUrgent(_monitor.Home, _time))
+        if (_notice is { IsUrgent: true } && !status.IsUrgent(_time))
         {
             if (_eew?.Report.EventId == eventId) CloseQuake();
             return;
@@ -130,7 +130,7 @@ internal sealed class AlertPopup : Form
     public void ShowNotice(PopupNotice notice, bool isDetail = false)
     {
         (_notice, _noticeSince) = (notice, _time.GetTimestamp());
-        if (notice.IsUrgent && _eew?.IsUrgent(_monitor.Home, _time) == false) _eew = null;
+        if (notice.IsUrgent && _eew?.IsUrgent(_time) == false) _eew = null;
         // 新しく届いたお知らせを、先に出ていた地震情報より優先する
         if (_eew is null) (_quake, _isDetail) = (null, isDetail);
         Present();
@@ -238,7 +238,7 @@ internal sealed class AlertPopup : Form
         var chosen = _monitor.ActiveEew is { } active && _monitor.WasEewAlerted(active.Report.EventId) && !IsDismissed(active) ? active
             : _monitor.IsEewActive(shown.Report.EventId) ? shown
             : null;
-        return chosen is not null && (_notice is not { IsUrgent: true } || chosen.IsUrgent(_monitor.Home, _time)) ? chosen : null;
+        return chosen is not null && (_notice is not { IsUrgent: true } || chosen.IsUrgent(_time)) ? chosen : null;
     }
 
     private void OnTick()
@@ -325,14 +325,14 @@ internal sealed class AlertPopup : Form
         var source = report.IsAssumed || hypocenter.Name.Length == 0
             ? $"震源 {report.SourceText}"
             : $"震源 {hypocenter.Name}　{hypocenter.MagnitudeText}　{hypocenter.DepthText}{DistanceText(hypocenter)}";
-        var arrival = eew.ArrivalAt(_monitor.Home, _time);
+        var arrival = eew.ArrivalAt(_time);
 
         Palette.DrawBadge(g, new RectangleF(20, 60, 86, 72), eew.PeakScale);
         if (eew.Local is { } local)
         {
-            DrawText(g, $"{_monitor.Home?.Name}（{local.Name}）", 13, FontStyle.Regular, Palette.SubText, 122, 56, 306, 20);
+            DrawText(g, $"気象庁の発表（{local.Name}）", 13, FontStyle.Regular, Palette.SubText, 122, 56, 306, 20);
             DrawText(g, $"予想震度 {local.ScaleText}", 20, FontStyle.Bold, Palette.Text, 122, 76, 306, 30);
-            DrawText(g, EewText.Sentence(arrival), 18, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
+            DrawText(g, EewText.Sentence(eew, arrival), 18, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
             DrawText(g, EewText.Advice(eew), 14, FontStyle.Bold, Palette.Text, 20, 144, 400, 24);
         }
         else
@@ -341,12 +341,11 @@ internal sealed class AlertPopup : Form
             var where = prefs.Count == 0 ? "" : $"（{string.Join("・", prefs.Take(3))}{(prefs.Count > 3 ? "など" : "")}）";
             DrawText(g, "予想される最大震度", 13, FontStyle.Regular, Palette.SubText, 122, 56, 306, 20);
             DrawText(g, $"震度{Intensity.Label(eew.MaxScale)}{where}", 18, FontStyle.Bold, Palette.Text, 122, 76, 306, 30);
-            DrawText(g, EewText.Sentence(arrival), 16, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
+            DrawText(g, EewText.Sentence(eew, arrival), 16, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
             DrawText(g, EewText.NoLocalForecast(report), 14, FontStyle.Regular, Palette.Text, 20, 144, 400, 24);
         }
         DrawText(g, source, 13.5f, FontStyle.Regular, Palette.Text, 20, 172, 408, 22);
-        DrawMap(g, new MapScene(eew.AreaIntensities(_monitor.Catalog), hypocenter.Location, _monitor.Home,
-            WaveModel.Create(report, eew.Local, _monitor.Home), eew.TimeSinceOrigin(_time), EewText.HomeNote(arrival)));
+        DrawMap(g, new MapScene(eew.AreaIntensities(_monitor.Catalog), hypocenter.Location, _monitor.Home, IsEew: true));
         DrawFooter(g, eew.IsDrill);
     }
 

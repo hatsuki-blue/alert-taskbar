@@ -5,17 +5,17 @@ using AlertTaskbar.Core;
 namespace AlertTaskbar;
 
 /// <param name="Areas">塗り分ける区域と震度。</param>
-/// <param name="HomeNote">現在地の横に出す短い文 (例: あと約12秒)。</param>
+/// <param name="IsEew">緊急地震速報の地図か。利用者が決めた倍率を使わず、現在地と震源が必ず入るようにする。</param>
 /// <param name="Tsunami">海岸線に色を付ける津波の発表。</param>
 /// <param name="LocalCoast">現在地の近くの津波予報区。ここを中心に拡大する。</param>
 internal sealed record MapScene(
     IReadOnlyDictionary<AreaShape, int> Areas, GeoPoint? Epicenter, Municipality? Home,
-    WaveModel? Wave = null, TimeSpan? SinceOrigin = null, string? HomeNote = null, TsunamiReport? Tsunami = null, string? LocalCoast = null)
+    bool IsEew = false, TsunamiReport? Tsunami = null, string? LocalCoast = null)
 {
     public static readonly IReadOnlyDictionary<AreaShape, int> NoAreas = new Dictionary<AreaShape, int>();
 }
 
-/// <summary>震源・現在地・震度・波の広がりを描く地図。動かない部分は画像に描いておき、毎回使い回す。</summary>
+/// <summary>震源・現在地・震度を描く地図。動かない部分は画像に描いておき、毎回使い回す。</summary>
 /// <param name="compact">タスクバー用の小さな地図。文字を省き、震源と現在地の位置関係が分かるように拡大する。</param>
 internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisposable
 {
@@ -24,7 +24,7 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     private const float LegendHeight = 20;
 
     private static readonly Color Sea = Color.FromArgb(0x12, 0x1C, 0x2A), Land = Color.FromArgb(0x3C, 0x42, 0x4B),
-        Border = Color.FromArgb(0x5A, 0x61, 0x6C), SWave = Color.FromArgb(0xFF, 0x5A, 0x3C), PWave = Color.FromArgb(0x6C, 0xC5, 0xFF);
+        Border = Color.FromArgb(0x5A, 0x61, 0x6C);
 
     public const double MinZoom = 0.4, MaxZoom = 8;
 
@@ -51,14 +51,9 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-        if (scene is { Wave: { } wave, SinceOrigin: { } elapsed })
-        {
-            DrawWave(g, wave.Epicenter, wave.PWaveRadiusKm(elapsed), PWave, Math.Max(1.1f * scale, 1.6f * mark), fillAlpha: 0);
-            DrawWave(g, wave.Epicenter, wave.SWaveRadiusKm(elapsed), SWave, Math.Max(1.8f * scale, 2.6f * mark), fillAlpha: compact ? 70 : 46);
-        }
         if (epicenter is { } source) DrawEpicenter(g, Point(source), mark);
         if (scene.Home is { } home)
-            DrawHome(g, Point(home.Location), epicenter is { } from ? Point(from) : null, compact ? mark : scale, bounds.Size, home.Name, scene.HomeNote);
+            DrawHome(g, Point(home.Location), epicenter is { } from ? Point(from) : null, compact ? mark : scale, bounds.Size, home.Name);
         if (!compact) DrawLegend(g, bounds.Size, scale, scene, epicenter is not null);
         g.Restore(state);
     }
@@ -77,7 +72,7 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         foreach (var (area, intensity) in scene.Areas) hash.Add((area.Name, intensity));
         foreach (var coast in scene.Tsunami?.InEffect ?? []) hash.Add((coast.Name, coast.Grade));
         hash.Add(scene.LocalCoast);
-        var zoom = scene.Wave is null ? Zoom : 1;
+        var zoom = scene.IsEew ? 1 : Zoom;
         var key = (size, epicenter, scene.Home, hash.ToHashCode(), zoom);
         if (_base is not null && _baseKey == key) return;
 
@@ -179,21 +174,6 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     private static IEnumerable<GeoPoint> CoastPoints(string name) =>
         CoastCatalog.Default.Find(name)?.Lines.SelectMany(l => l).Select(p => new GeoPoint(p.Y, p.X)) ?? [];
 
-    private void DrawWave(Graphics g, GeoPoint center, double? radiusKm, Color color, float width, int fillAlpha)
-    {
-        // 画面の外まで広がりきった波は描かない
-        if (radiusKm is not { } radius || radius > 2500) return;
-        var points = new PointF[96];
-        for (var i = 0; i < points.Length; i++) points[i] = Point(Geo.Destination(center, i * 360.0 / points.Length, radius));
-        if (fillAlpha > 0)
-        {
-            using var fill = new SolidBrush(Color.FromArgb(fillAlpha, color));
-            g.FillPolygon(fill, points);
-        }
-        using var pen = new Pen(color, width);
-        g.DrawPolygon(pen, points);
-    }
-
     private static void DrawEpicenter(Graphics g, PointF p, float scale)
     {
         var r = 7 * scale;
@@ -205,7 +185,7 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         }
     }
 
-    private void DrawHome(Graphics g, PointF p, PointF? epicenter, float scale, Size size, string name, string? note)
+    private void DrawHome(Graphics g, PointF p, PointF? epicenter, float scale, Size size, string name)
     {
         // 地図の外なら出さない
         if (p.X < 0 || p.Y < 0 || p.X > size.Width || p.Y > size.Height) return;
@@ -219,10 +199,8 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         if (compact) return;
 
         using var small = Palette.Font(12 * scale, FontStyle.Bold);
-        using var large = Palette.Font(16 * scale, FontStyle.Bold);
         var nameSize = g.MeasureString(name, small);
-        var noteSize = note is null ? SizeF.Empty : g.MeasureString(note, large);
-        var box = new SizeF(Math.Max(nameSize.Width, noteSize.Width) + 4 * scale, nameSize.Height + noteSize.Height + 2 * scale);
+        var box = new SizeF(nameSize.Width + 4 * scale, nameSize.Height + 2 * scale);
         // 震源の印に重ならないよう反対側に出す。収まらなければもう一方の側にする
         var gap = r + 4 * scale;
         bool fitsRight = p.X + gap + box.Width <= size.Width, fitsLeft = p.X - gap - box.Width >= 0;
@@ -232,9 +210,7 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
 
         DrawBackdrop(g, new RectangleF(x, y, box.Width, box.Height), scale);
         using var white = new SolidBrush(Color.White);
-        using var yellow = new SolidBrush(Color.FromArgb(0xFF, 0xD5, 0x4A));
         g.DrawString(name, small, white, x + 2 * scale, y + scale);
-        if (note is not null) g.DrawString(note, large, yellow, x + 2 * scale, y + scale + nameSize.Height);
     }
 
     /// <summary>どんな色の区域に重なっても文字が読めるようにする、半透明の下地。</summary>
@@ -251,7 +227,6 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
             ? [.. tsunami.InEffect.Select(a => a.Grade).Distinct().Select(grade => ("━ " + NoticeText.Name(grade), NoticeText.MapColor(grade).Back))]
             : [(showsEpicenter ? "× 震源" : scene.Epicenter is not null ? "震源は地図の範囲外" : "震源は調査中", Color.White)];
         if (items.Count == 0) return;
-        if (scene.Wave is not null) items.AddRange([("○ S波（大きな揺れ）", SWave), ("○ P波（小さな揺れ）", PWave)]);
 
         using var font = Palette.Font(11.5f * scale);
         var widths = items.Select(i => g.MeasureString(i.Text, font).Width + 4 * scale).ToArray();

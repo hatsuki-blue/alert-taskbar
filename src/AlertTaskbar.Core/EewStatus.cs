@@ -2,18 +2,20 @@ namespace AlertTaskbar.Core;
 
 public enum ArrivalKind
 {
-    /// <summary>気象庁が発表した、現在地の区域への到達予想。</summary>
-    Official,
-    /// <summary>震源からの距離で計算した目安。気象庁が区域の予想を出していないときに使う。</summary>
-    Estimate,
-    /// <summary>すでに届いた。</summary>
+    /// <summary>気象庁が発表した到達予想時刻まで、まだ時間がある。</summary>
+    Expected,
+    /// <summary>気象庁が発表した到達予想時刻を過ぎたか、すでに到達したと発表されている。</summary>
     Arrived,
-    /// <summary>近くで強い揺れが観測されていて、すぐに届くおそれがある。</summary>
-    Imminent,
-    /// <summary>時間を示せない (震源が未確定、または揺れを感じないほど遠い)。</summary>
+    /// <summary>現在地の区域に震度の予想は出ているが、到達予想時刻は分からない。</summary>
+    Unstated,
+    /// <summary>現在地の区域に予想が出ていない。</summary>
     None,
 }
 
+/// <summary>
+/// 揺れの到達について、気象庁が区域ごとに発表した内容。独自に予想して提供するには気象業務法の許可が必要なので、
+/// 震源からの距離などによる計算は、どの場合にも行わない。
+/// </summary>
 public readonly record struct ArrivalForecast(ArrivalKind Kind, TimeSpan Remaining = default)
 {
     public int Seconds => (int)Math.Ceiling(Remaining.TotalSeconds);
@@ -30,6 +32,8 @@ public sealed record EewStatus(EewReport Report, EewArea? Local, bool IsDrill, l
 
     /// <summary>揺れが届いたあとも、この間は速報を優先して見せる。</summary>
     private static readonly TimeSpan ShakingTime = TimeSpan.FromSeconds(20);
+    /// <summary>到達予想時刻が伝えられていないとき、最後の報からこの間は速報を優先して見せる。</summary>
+    private static readonly TimeSpan UnstatedArrivalTime = TimeSpan.FromSeconds(60);
 
     /// <summary>登録地点に震度4以上の予想が出ているか。登録地点がどの程度揺れるかを、警報か予報かによらずに表す。</summary>
     public bool IsLocalStrong => Local is { IsWarned: true } or { PeakScale: >= 40 };
@@ -42,19 +46,14 @@ public sealed record EewStatus(EewReport Report, EewArea? Local, bool IsDrill, l
     /// <summary>
     /// 登録地点への強い揺れがこれから届くか、届いて間もないか。これに当てはまる間だけ、発表中の津波警報より優先して見せる。
     /// </summary>
-    public bool IsUrgent(Municipality? home, TimeProvider time) => !Report.IsCancelled && IsLocalStrong && Local is { } local &&
-        (time.GetElapsedTime(ReceivedTimestamp) < ShakingTime ||
-         (local.Arrival == EewArrival.Unstated ? EstimateTimeToArrival(home, time) : TimeToArrival(time)) > -ShakingTime);
+    public bool IsUrgent(TimeProvider time) => !Report.IsCancelled && IsLocalStrong && Local is { } local &&
+        (time.GetElapsedTime(ReceivedTimestamp) < (local.Arrival == EewArrival.Unstated ? UnstatedArrivalTime : ShakingTime) ||
+         TimeToArrival(time) > -ShakingTime);
 
-    /// <summary>地震発生からの経過時間。PCの時計がずれていても正しいよう、配信サーバーの時刻と受信後の経過時間だけから計算する。</summary>
-    public TimeSpan? TimeSinceOrigin(TimeProvider time)
-    {
-        if (Report.IsAssumed || Report.OriginTime is not { } origin || Report.ReceivedAt is not { } received) return null;
-        var delay = received - origin;
-        return delay < TimeSpan.Zero || delay > TimeSpan.FromMinutes(10) ? null : delay + time.GetElapsedTime(ReceivedTimestamp);
-    }
-
-    /// <summary>気象庁が発表した到達予想時刻までの残り時間。過ぎていれば負の値。</summary>
+    /// <summary>
+    /// 気象庁が発表した到達予想時刻までの残り時間。過ぎていれば負の値。
+    /// PCの時計がずれていても正しいよう、配信サーバーの時刻と受信後の経過時間だけから求める。
+    /// </summary>
     public TimeSpan? TimeToArrival(TimeProvider time)
     {
         if (Local is not { Arrival: EewArrival.Expected, ArrivalTime: { } arrival } || Report.ReceivedAt is not { } received) return null;
@@ -62,27 +61,13 @@ public sealed record EewStatus(EewReport Report, EewArea? Local, bool IsDrill, l
         return lead.Duration() > TimeSpan.FromMinutes(10) ? null : lead - time.GetElapsedTime(ReceivedTimestamp);
     }
 
-    /// <summary>登録地点への揺れの到達について、画面に出す内容。</summary>
-    public ArrivalForecast ArrivalAt(Municipality? home, TimeProvider time)
+    /// <summary>登録地点の区域への揺れの到達について、画面に出す内容。</summary>
+    public ArrivalForecast ArrivalAt(TimeProvider time)
     {
-        if (Local is { Arrival: not EewArrival.Unstated } local)
-        {
-            if (TimeToArrival(time) is { } left)
-                return left > TimeSpan.Zero ? new ArrivalForecast(ArrivalKind.Official, left) : new ArrivalForecast(ArrivalKind.Arrived);
-            return new ArrivalForecast(local.Arrival == EewArrival.Arrived ? ArrivalKind.Arrived : ArrivalKind.Imminent);
-        }
-
-        // 強い揺れの予想が出ているのに時間が分からなければ、すぐに届くものとして扱う
-        if (EstimateTimeToArrival(home, time) is not { } remaining) return new ArrivalForecast(Local is null ? ArrivalKind.None : ArrivalKind.Imminent);
-        return remaining > TimeSpan.Zero ? new ArrivalForecast(ArrivalKind.Estimate, remaining) : new ArrivalForecast(ArrivalKind.Arrived);
-    }
-
-    /// <summary>震源からの距離で計算した、揺れが届くまでの残り時間。過ぎていれば負の値。計算できないか、揺れを感じないほど遠ければ null。</summary>
-    private TimeSpan? EstimateTimeToArrival(Municipality? home, TimeProvider time)
-    {
-        if (home is null || TimeSinceOrigin(time) is not { } elapsed || WaveModel.Create(Report, null, home) is not { } wave) return null;
-        if (Local is null && !WaveModel.MayBeFelt(Report.Hypocenter.Magnitude, Geo.DistanceKm(wave.Epicenter, home.Location))) return null;
-        return wave.SWaveTravelTime(home.Location) - elapsed;
+        if (Local is not { } local) return new ArrivalForecast(ArrivalKind.None);
+        if (TimeToArrival(time) is { } left)
+            return left > TimeSpan.Zero ? new ArrivalForecast(ArrivalKind.Expected, left) : new ArrivalForecast(ArrivalKind.Arrived);
+        return new ArrivalForecast(local.Arrival == EewArrival.Arrived ? ArrivalKind.Arrived : ArrivalKind.Unstated);
     }
 
     /// <summary>地図の塗り分け用に、区域ごとの予想震度をまとめたもの。</summary>

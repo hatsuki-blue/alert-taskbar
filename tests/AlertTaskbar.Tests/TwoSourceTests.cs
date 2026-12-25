@@ -213,28 +213,23 @@ public class TwoSourceTests
     }
 
     [Fact]
-    public void ForecastShowsEstimatedArrivalOnlyWhenShakingMayBeFelt()
+    public void ShowsNoArrivalUnlessItIsAnnouncedForTheHomeArea()
     {
+        // 震源が近くても、現在地の区域に発表がなければ、時間も「すぐ来る」とも言わない
         Wolfx(1, 0);
-        var near = _monitor.ActiveEew!.ArrivalAt(_monitor.Home, _time);
-        Assert.Equal(ArrivalKind.Estimate, near.Kind);
-        Assert.InRange(near.Seconds, 10, 18); // 約78km・深さ30km を 3.8km/s で約22秒、発生から8.4秒経過
-
-        _time.Advance(TimeSpan.FromSeconds(20));
-        Assert.Equal(ArrivalKind.Arrived, _monitor.ActiveEew!.ArrivalAt(_monitor.Home, _time).Kind);
-
-        _monitor.Home = Samples.Catalog.Find("沖縄県", "那覇市");
-        Assert.Equal(ArrivalKind.None, _monitor.ActiveEew!.ArrivalAt(_monitor.Home, _time).Kind);
+        Assert.Equal(new ArrivalForecast(ArrivalKind.None), _monitor.ActiveEew!.ArrivalAt(_time));
+        Wolfx(2, 1, areas: Area("茨城県南部", 50, 10));
+        Assert.Equal(new ArrivalForecast(ArrivalKind.None), _monitor.ActiveEew!.ArrivalAt(_time));
     }
 
     [Fact]
     public void OfficialArrivalIsUsedForHomeArea()
     {
         Wolfx(1, 0, areas: Area("千葉県北西部", 40, 15));
-        var arrival = _monitor.ActiveEew!.ArrivalAt(_monitor.Home, _time);
-        Assert.Equal((ArrivalKind.Official, 15), (arrival.Kind, arrival.Seconds));
+        var arrival = _monitor.ActiveEew!.ArrivalAt(_time);
+        Assert.Equal((ArrivalKind.Expected, 15), (arrival.Kind, arrival.Seconds));
         Wolfx(2, 1, areas: Area("千葉県北西部", 40, null));
-        Assert.Equal(ArrivalKind.Imminent, _monitor.ActiveEew!.ArrivalAt(_monitor.Home, _time).Kind);
+        Assert.Equal(ArrivalKind.Unstated, _monitor.ActiveEew!.ArrivalAt(_time).Kind);
     }
 
     [Theory]
@@ -273,6 +268,6 @@ public class TwoSourceTests
         Assert.Null(_monitor.ActiveEew!.Local);
         _monitor.HandleLive(Samples.Wolfx("forecast_update"));
         Assert.Equal((40, true), (_monitor.ActiveEew!.Local!.PeakScale, Assert.Single(_alerts).IsFirst));
-        Assert.Equal(ArrivalKind.Arrived, _monitor.ActiveEew.ArrivalAt(_monitor.Home, _time).Kind);
+        Assert.Equal(ArrivalKind.Arrived, _monitor.ActiveEew.ArrivalAt(_time).Kind);
     }
 }

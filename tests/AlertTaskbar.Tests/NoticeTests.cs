@@ -434,27 +434,27 @@ public class EewUrgencyTests
         var area = new EewArea("千葉県", "千葉県北西部", 45, 50, EewArrival.Expected, received.AddSeconds(30));
         var report = new EewReport("e", received, "E", 1, received, false, false, received.AddSeconds(-10), Hypocenter.None, [area]);
         var status = new EewStatus(report, area, false, time.GetTimestamp());
-        Assert.True(status.IsUrgent(Samples.Chiba, time));
-        Assert.False((status with { Local = null }).IsUrgent(Samples.Chiba, time)); // 現在地が対象外
-        Assert.False((status with { Report = report with { IsCancelled = true } }).IsUrgent(Samples.Chiba, time));
+        Assert.True(status.IsUrgent(time));
+        Assert.False((status with { Local = null }).IsUrgent(time)); // 現在地が対象外
+        Assert.False((status with { Report = report with { IsCancelled = true } }).IsUrgent(time));
         time.Advance(TimeSpan.FromSeconds(49));
-        Assert.True(status.IsUrgent(Samples.Chiba, time)); // 揺れている最中
+        Assert.True(status.IsUrgent(time)); // 揺れている最中
         time.Advance(TimeSpan.FromSeconds(2));
-        Assert.False(status.IsUrgent(Samples.Chiba, time));
+        Assert.False(status.IsUrgent(time));
     }
 
     [Fact]
-    public void EstimatesTheArrivalWhenTheSourceDoesNotStateIt()
+    public void StaysUrgentForAWhileWhenTheArrivalIsNotStated()
     {
         var time = new FakeTimeProvider();
         var received = new DateTimeOffset(2026, 12, 25, 5, 58, 10, TimeSpan.FromHours(9));
         var area = new EewArea("", "千葉県北西部", 45, 50, EewArrival.Unstated, null);
         var report = new EewReport("e", received, "E", 1, received, false, false, received.AddSeconds(-10), new Hypocenter("福島県沖", 37.7, 141.8, 50, 7.4), [area]);
-        var status = new EewStatus(report, area, false, time.GetTimestamp()); // 約270km。揺れが届くのは約60秒後
+        var status = new EewStatus(report, area, false, time.GetTimestamp());
         time.Advance(TimeSpan.FromSeconds(50));
-        Assert.Equal(ArrivalKind.Estimate, status.ArrivalAt(Samples.Chiba, time).Kind);
-        Assert.True(status.IsUrgent(Samples.Chiba, time));
-        time.Advance(TimeSpan.FromSeconds(60));
-        Assert.False(status.IsUrgent(Samples.Chiba, time));
+        Assert.Equal(new ArrivalForecast(ArrivalKind.Unstated), status.ArrivalAt(time)); // 震源と時刻が分かっていても計算しない
+        Assert.True(status.IsUrgent(time));
+        time.Advance(TimeSpan.FromSeconds(11));
+        Assert.False(status.IsUrgent(time));
     }
 }

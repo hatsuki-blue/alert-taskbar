@@ -33,7 +33,7 @@ internal static class DrillScenario
         var start = DateTimeOffset.UtcNow.ToOffset(jst);
         var origin = start.AddSeconds(-6);
 
-        // 地図で波が近づく様子が分かるよう、現在地から少し離れた場所を震源にする
+        // 震源と現在地の位置関係が地図で分かるよう、少し離れた場所を震源にする
         Hypocenter Source(double magnitude, int depth, double distanceKm)
         {
             var p = Geo.Destination(home.Location, 120, distanceKm);

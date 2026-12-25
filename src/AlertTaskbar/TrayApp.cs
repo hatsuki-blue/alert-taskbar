@@ -424,7 +424,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         ShowPendingSpecial();
         if (_notices.Tsunami is { } tsunami) _popup.UpdateNotice(NoticeText.Popup(tsunami, null, _monitor.Home));
-        AlertSound.RepeatsEewWhenUnmuted = _settings.PlaySound && _monitor.ActiveEew?.IsUrgent(_monitor.Home, _time) == true;
+        AlertSound.RepeatsEewWhenUnmuted = _settings.PlaySound && _monitor.ActiveEew?.IsUrgent(_time) == true;
         _strip.SetContent(ComposeStrip());
         UpdateTrayIcon();
         // 秒読みの間だけ細かく更新し、普段は負荷を抑える
@@ -435,7 +435,7 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>
     /// 帯に出す緊急地震速報。近くの海岸に津波警報・注意報が出ている間は、現在地がこれから揺れるとき以外は津波を優先する。
     /// </summary>
-    private EewStatus? ShownEew => _monitor.ActiveEew is { } eew && (_notices.Tsunami is not { IsLocalInEffect: true } || eew.IsUrgent(_monitor.Home, _time)) ? eew : null;
+    private EewStatus? ShownEew => _monitor.ActiveEew is { } eew && (_notices.Tsunami is not { IsLocalInEffect: true } || eew.IsUrgent(_time)) ? eew : null;
 
     private StripContent ComposeStrip()
     {
@@ -493,20 +493,19 @@ internal sealed class TrayApp : ApplicationContext
         if (report.IsCancelled)
             return new StripContent(Intensity.Unknown, $"{drill}緊急地震速報は取り消されました", report.SourceText, Map: HomeMap);
 
-        var arrival = eew.ArrivalAt(_monitor.Home, _time);
-        var side = EewText.Side(arrival);
+        var arrival = eew.ArrivalAt(_time);
+        var side = EewText.Side(eew, arrival);
         var line2 = report.SourceText;
         // 幅が狭い表示には到達時間の欄がないので、2行目に入れる
-        if (!_strip.HasMap && side is { } s) line2 = $"{(arrival.Kind == ArrivalKind.Estimate ? "到達の目安 " : "")}{s.Value} {line2}";
-        var map = new MapScene(eew.AreaIntensities(_monitor.Catalog), report.Hypocenter.Location, _monitor.Home,
-            WaveModel.Create(report, eew.Local, _monitor.Home), eew.TimeSinceOrigin(_time));
+        if (!_strip.HasMap && side is { } s) line2 = $"{(arrival.Kind == ArrivalKind.Unstated ? s.Caption : "")}{s.Value} {line2}";
+        var map = new MapScene(eew.AreaIntensities(_monitor.Catalog), report.Hypocenter.Location, _monitor.Home, IsEew: true);
 
         if (eew.Local is { } local)
             return new StripContent(local.PeakScale,
                 $"{drill}{(report.IsWarning ? "緊急地震速報" : "緊急地震速報（予報）")} 震度{local.ScaleText}", line2,
                 EewText.HeaderColor(eew), Side: side, Map: map);
 
-        // 到達時間を示せないほど遠ければ、距離を出す
+        // 現在地の区域に予想が出ていなければ、距離を出す
         side ??= report.Hypocenter.Location is { } source && _monitor.Home is { } home
             ? ("震源まで", $"{Geo.DistanceKm(source, home.Location):#,0}km")
             : report.IsWarning ? ("現在地は", "対象外") : ("震源は", "推定中");
