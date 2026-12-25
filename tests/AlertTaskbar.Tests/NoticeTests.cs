@@ -312,6 +312,30 @@ public class NoticeMonitorTests
 public class SourceFallbackTests
 {
     [Fact]
+    public void WolfxQuakesHaveTheSameContentAsTheOfficialData()
+    {
+        var quakes = WolfxParser.ParseQuakes(Samples.Json("wolfx/quake_detail.json")).ToList();
+        Assert.Equal([QuakeReportType.DetailScale, QuakeReportType.ScalePrompt, QuakeReportType.Destination, QuakeReportType.DetailScale], quakes.Select(q => q.Type));
+
+        var entries = JmaParser.ParseList(Samples.File("jma/quake_list.json"));
+        foreach (var (wolfx, file) in new[] { (quakes[0], "quake_detail"), (quakes[1], "quake_prompt") })
+        {
+            var official = JmaParser.ParseQuake(entries.Single(e => e.QuakeType == wolfx.Type), Samples.File($"jma/{file}.json"))!;
+            Assert.Equal(official.Points, wolfx.Points);
+            Assert.Equal(official with { Id = "", Points = [], Hypocenter = Hypocenter.None }, wolfx with { Id = "", Points = [], Hypocenter = Hypocenter.None });
+            Assert.Equal(official.Hypocenter, wolfx.Hypocenter);
+        }
+    }
+
+    [Fact]
+    public void ReadsTheNewestQuakeFromTheWolfxList()
+    {
+        var head = WolfxParser.ParseListHead(Samples.Json("wolfx/quake_list.json"));
+        Assert.Equal((QuakeReportType.DetailScale, new DateTimeOffset(2026, 12, 25, 17, 9, 0, TimeSpan.FromHours(9))), head);
+        Assert.Null(WolfxParser.ParseListHead(default));
+    }
+
+    [Fact]
     public void JmaFillsInWhenP2pMissedAReportAndDoesNotAlertTwice()
     {
         var entries = JmaParser.ParseList(Samples.File("jma/quake_list.json"));

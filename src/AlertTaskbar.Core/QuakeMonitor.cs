@@ -70,8 +70,10 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
         e.Report.IsCancelled ? 0 : e.IsDrill ? 1 : e.Local is not null ? 4 : e.Report.IsWarning ? 3 : 2;
 
     /// <summary>この地震情報をすでに受け取っているか。どのスレッドから呼んでもよい。</summary>
-    public bool HasReport(QuakeReportType type, DateTimeOffset occurredAt, DateTimeOffset issuedAt) =>
-        _received.ContainsKey((type, occurredAt, issuedAt));
+    /// <param name="issuedAt">発表時刻。null なら、いつの発表でもよい。</param>
+    public bool HasReport(QuakeReportType type, DateTimeOffset occurredAt, DateTimeOffset? issuedAt) => issuedAt is { } issued
+        ? _received.ContainsKey((type, occurredAt, issued))
+        : _received.Keys.Any(k => k.Item1 == type && k.Occurred == occurredAt);
 
     public event Action? Changed;
     private bool _loadingHistory, _changedWhileLoading;

@@ -17,6 +17,7 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => ErrorLog.Write(e.ExceptionObject);
         TaskScheduler.UnobservedTaskException += (_, e) => ErrorLog.Write(e.Exception);
 
+        ProcessPriority.PreferResponsiveness();
         ApplicationConfiguration.Initialize();
         if (!isFirst)
         {
@@ -29,9 +30,9 @@ internal static class Program
             _ => new P2pQuakeClient(
                 UriArgument(args, "--ws") ?? P2pQuakeClient.DefaultSocketUri,
                 UriArgument(args, "--api") ?? P2pQuakeClient.DefaultApiBaseUri),
-            _ => new WolfxClient(
+            monitor => new WolfxClient(
                 UriArgument(args, "--wolfx-ws") ?? WolfxClient.DefaultSocketUri,
-                UriArgument(args, "--wolfx-api") ?? WolfxClient.DefaultApiBaseUri, TimeProvider.System),
+                UriArgument(args, "--wolfx-api") ?? WolfxClient.DefaultApiBaseUri, monitor.HasReport, TimeProvider.System),
             monitor => new JmaClient(UriArgument(args, "--jma") ?? JmaClient.DefaultBaseUri, monitor.HasReport, TimeProvider.System),
         ]));
     }

@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using AlertTaskbar.Core;
 using Microsoft.Win32;
 
@@ -38,7 +39,9 @@ internal sealed class TrayApp : ApplicationContext
 
     private AppSettings _settings = AppSettings.Load();
     private CancellationTokenSource _feed = new();
-    private JmaClient? _jma;
+    private readonly List<FeedClient> _clients = [];
+    /// <summary>ネットワークの変化は続けて何度も知らされるので、落ち着くのを待ってからつなぎ直す。</summary>
+    private readonly System.Windows.Forms.Timer _networkSettled = new() { Interval = 700 };
     /// <summary>つながっていない配信元と、切れた時点。</summary>
     private readonly Dictionary<FeedSource, long> _offlineSince = [];
     private SettingsForm? _settingsForm;
@@ -80,6 +83,12 @@ internal sealed class TrayApp : ApplicationContext
         _clock.Tick += (_, _) => UpdateDisplay();
         _drill.Tick += (_, _) => OnDrillTick();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+        _networkSettled.Tick += (_, _) =>
+        {
+            _networkSettled.Stop();
+            _clients.ForEach(c => c.Refresh());
+        };
 
         KeepStartupPathCurrent();
         ApplySettings();
@@ -122,10 +131,11 @@ internal sealed class TrayApp : ApplicationContext
     {
         _feed.Cancel();
         var stop = _feed = new CancellationTokenSource();
+        _clients.Clear();
         foreach (var create in _feedFactories)
         {
             var client = create(_monitor);
-            if (client is JmaClient jma) _jma = jma;
+            _clients.Add(client);
             _offlineSince.TryAdd(client.Source, _time.GetTimestamp());
             client.MessageReceived += message => _ui.Post(_ => Receive(message), null);
             client.HistoryReceived += (messages, now) => _ui.Post(_ =>
@@ -154,32 +164,45 @@ internal sealed class TrayApp : ApplicationContext
     private void Receive(FeedMessage message)
     {
         // 地震が起きたようなら、地震情報や津波の発表がほかの経路で届かなくても、早めに気象庁のデータで補う
-        if (message is EewReport or QuakeReport or QuakeHint or FeltReport { Confidence: > 0 }) _jma?.Hurry();
+        if (message is EewReport or QuakeReport or QuakeHint or FeltReport { Confidence: > 0 }) Client<JmaClient>()?.Hurry();
         if (message is EewReport or QuakeReport) _monitor.HandleLive(message);
         else _notices.Handle(message);
     }
+
+    private T? Client<T>() where T : FeedClient => _clients.OfType<T>().FirstOrDefault();
 
     private void OnFeedState(FeedSource source, FeedState state)
     {
         if (state == FeedState.Connected) _offlineSince.Remove(source);
         else _offlineSince.TryAdd(source, _time.GetTimestamp());
-        // 地震情報の主な経路が切れたら、つながるまでの間の分を気象庁のデータで早めに補う
-        if (source == FeedSource.P2pQuake && state == FeedState.Disconnected) _jma?.Hurry();
+        // 地震情報の主な経路が切れたら、つながるまでの間の分をほかの経路で早めに補う
+        if (source == FeedSource.P2pQuake && state == FeedState.Disconnected)
+        {
+            Client<WolfxClient>()?.RequestQuakes();
+            Client<JmaClient>()?.Hurry();
+        }
         UpdateDisplay();
     }
 
     private bool IsOffline(FeedSource source) =>
         _offlineSince.TryGetValue(source, out var since) && _time.GetElapsedTime(since) > DisconnectGrace;
 
-    /// <summary>緊急地震速報は P2P地震情報と Wolfx から、地震情報は P2P地震情報と気象庁から届く。両方切れたら受信できない。</summary>
+    /// <summary>緊急地震速報は P2P地震情報と Wolfx から、地震情報は気象庁からも届く。すべて切れたら受信できない。</summary>
     private bool IsEewOffline => IsOffline(FeedSource.P2pQuake) && IsOffline(FeedSource.Wolfx);
-    private bool IsQuakeOffline => IsOffline(FeedSource.P2pQuake) && IsOffline(FeedSource.Jma);
+    private bool IsQuakeOffline => IsOffline(FeedSource.P2pQuake) && IsOffline(FeedSource.Wolfx) && IsOffline(FeedSource.Jma);
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
         // スリープ中に切れた接続の検出を待たず、復帰したらすぐつなぎ直す
         if (e.Mode == PowerModes.Resume) _ui.Post(_ => StartFeeds(), null);
     }
+
+    /// <summary>Wi-Fi の切り替えなどで接続が使えなくなったことに、応答が途絶えるのを待たずに対応する。別のスレッドから呼ばれる。</summary>
+    private void OnNetworkChanged(object? sender, EventArgs e) => _ui.Post(_ =>
+    {
+        _networkSettled.Stop();
+        _networkSettled.Start();
+    }, null);
 
     // ---- 通知 ----
 
@@ -268,18 +291,16 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (ShownEew is { } eew) return ComposeEew(eew);
         var latest = _monitor.Records.FirstOrDefault();
-        var isOffline = IsEewOffline || IsQuakeOffline;
+        var isOffline = IsEewOffline;
         if (_monitor.Home is { } here && _notices.Tsunami is { IsLocalInEffect: true } tsunami &&
             // 津波の発表の後に別の地震で揺れたら、少しの間はその震度を出す
             !(latest is not null && latest.OccurredAt > tsunami.Report.IssuedAt && _time.GetUtcNow() - latest.OccurredAt < NewQuakeTime &&
               latest.LocalIntensityAt(here, _monitor.Catalog) is not null))
-            return NoticeText.Strip(tsunami, tsunami.Local!, here, _strip.HasMap, isStale: IsEewOffline && IsQuakeOffline);
+            return NoticeText.Strip(tsunami, tsunami.Local!, here, _strip.HasMap, isStale: IsQuakeOffline);
 
         if (isOffline)
-            return new StripContent(Intensity.Unknown,
-                IsEewOffline ? IsQuakeOffline ? "地震情報を受信できていません" : "緊急地震速報を受信できていません" : "地震情報を受信できていません",
-                IsEewOffline && IsQuakeOffline ? "再接続しています…" : IsEewOffline ? "地震情報は受信中。再接続しています…" : "緊急地震速報は受信中。再接続しています…",
-                IsWarning: true);
+            return new StripContent(Intensity.Unknown, IsQuakeOffline ? "地震情報を受信できていません" : "緊急地震速報を受信できていません",
+                IsQuakeOffline ? "再接続しています…" : "地震情報は受信中。再接続しています…", IsWarning: true);
         if (_monitor.Home is not { } home)
             return new StripContent(Intensity.Unknown, "現在地を登録してください", "ここをクリックして設定", IsWarning: true);
         if (_notices.Specials is [var special, ..] && _time.GetUtcNow() - special.IssuedAt < SpecialStripTime &&
@@ -349,7 +370,7 @@ internal sealed class TrayApp : ApplicationContext
         var scale = Intensity.Unknown;
         string status;
         var grade = TsunamiGrade.None;
-        var offline = IsEewOffline || IsQuakeOffline;
+        var offline = IsEewOffline;
         if (ShownEew is { Report.IsCancelled: false } eew)
         {
             scale = eew.PeakScale;
@@ -581,6 +602,8 @@ internal sealed class TrayApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+        _networkSettled.Dispose();
         _feed.Cancel();
         _clock.Stop();
         _drill.Stop();
