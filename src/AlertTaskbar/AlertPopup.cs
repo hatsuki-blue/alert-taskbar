@@ -330,7 +330,7 @@ internal sealed class AlertPopup : Form
         Palette.DrawBadge(g, new RectangleF(20, 60, 86, 72), eew.PeakScale);
         if (eew.Local is { } local)
         {
-            DrawText(g, $"気象庁の発表（{local.Name}）", 13, FontStyle.Regular, Palette.SubText, 122, 56, 306, 20);
+            DrawText(g, $"{(eew.IsDrill ? "訓練の内容" : "気象庁の発表")}（{local.Name}）", 13, FontStyle.Regular, Palette.SubText, 122, 56, 306, 20);
             DrawText(g, $"予想震度 {local.ScaleText}", 20, FontStyle.Bold, Palette.Text, 122, 76, 306, 30);
             DrawText(g, EewText.Sentence(eew, arrival), 18, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
             DrawText(g, EewText.Advice(eew), 14, FontStyle.Bold, Palette.Text, 20, 144, 400, 24);
