@@ -7,6 +7,7 @@ internal static class Palette
 {
     public static readonly Color Eew = Color.FromArgb(0xC8, 0x10, 0x2E);
     public static readonly Color Warning = Color.FromArgb(0xFF, 0xB3, 0x00);
+    public static readonly Color Accent = Color.FromArgb(0x4C, 0x9B, 0xF0);
     public static readonly Color Surface = Color.FromArgb(0x20, 0x22, 0x26);
     public static readonly Color SurfaceAlt = Color.FromArgb(0x2B, 0x2E, 0x33);
     public static readonly Color Text = Color.FromArgb(0xF5, 0xF5, 0xF5);

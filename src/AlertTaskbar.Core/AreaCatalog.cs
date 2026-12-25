@@ -7,8 +7,12 @@ namespace AlertTaskbar.Core;
 public sealed record Municipality(string Pref, string City, string Ward, string Name, string Area, double Lat, double Lon)
 {
     public string FullName => Pref + Name;
+    public GeoPoint Location => new(Lat, Lon);
     public override string ToString() => Name;
 }
+
+/// <summary>地図に描く区域の形。各面は (経度, 緯度) の列。</summary>
+public sealed record AreaShape(string Name, (double X, double Y)[][] Rings);
 
 /// <summary>市区町村と気象庁の区域の対応表。座標や観測点名から市区町村を引く。</summary>
 public sealed class AreaCatalog
@@ -44,10 +48,11 @@ public sealed class AreaCatalog
 
     private readonly List<Shape> _shapes = [];
     private readonly Dictionary<string, List<Alias>> _aliases = [];
-    private readonly HashSet<string> _areaNames = [];
+    private readonly Dictionary<string, AreaShape> _areas = [];
 
     public static AreaCatalog Default { get; } = LoadEmbedded();
 
+    public IReadOnlyCollection<AreaShape> Areas => _areas.Values;
     public IReadOnlyList<string> Prefectures { get; }
     public IReadOnlyList<Municipality> Municipalities { get; }
 
@@ -61,7 +66,10 @@ public sealed class AreaCatalog
     private AreaCatalog(JsonElement root)
     {
         foreach (var area in root.GetProperty("areas").EnumerateArray())
-            _areaNames.Add(Normalize(area.GetProperty("name").GetString()!));
+        {
+            var name = area.GetProperty("name").GetString()!;
+            _areas[Normalize(name)] = new AreaShape(name, [.. area.GetProperty("rings").EnumerateArray().Select(DecodeRing)]);
+        }
 
         foreach (var m in root.GetProperty("municipalities").EnumerateArray())
         {
@@ -122,7 +130,10 @@ public sealed class AreaCatalog
             _ => c,
         }));
 
-    public bool IsKnownArea(string name) => _areaNames.Contains(Normalize(name));
+    public bool IsKnownArea(string name) => _areas.ContainsKey(Normalize(name));
+
+    /// <summary>表記ゆれのある区域名から、地図の区域を引く。</summary>
+    public AreaShape? FindArea(string name) => _areas.GetValueOrDefault(Normalize(name));
 
     public static bool SameArea(string a, string b) => Normalize(a) == Normalize(b);
 

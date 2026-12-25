@@ -7,6 +7,8 @@ public sealed record Hypocenter(string Name, double? Latitude, double? Longitude
 {
     public static readonly Hypocenter None = new("", null, null, null, null);
 
+    public GeoPoint? Location => Latitude is { } lat && Longitude is { } lon ? new GeoPoint(lat, lon) : null;
+
     public string MagnitudeText => Magnitude is { } m ? "M" + m.ToString("0.0", CultureInfo.InvariantCulture) : "M不明";
 
     public string DepthText => DepthKm switch
@@ -40,7 +42,7 @@ public sealed record EewArea(string Pref, string Name, int ScaleFrom, int ScaleT
 /// <summary>code 556: 緊急地震速報(警報)。</summary>
 public sealed record EewReport(
     string Id, DateTimeOffset? ReceivedAt, string EventId, int Serial, DateTimeOffset? IssuedAt, bool IsTest, bool IsCancelled,
-    Hypocenter Hypocenter, IReadOnlyList<EewArea> Areas)
+    DateTimeOffset? OriginTime, Hypocenter Hypocenter, IReadOnlyList<EewArea> Areas)
     : FeedMessage(Id, ReceivedAt);
 
 public static class MessageParser
@@ -91,6 +93,7 @@ public static class MessageParser
     private static EewReport ParseEew(JsonElement root)
     {
         var issue = Child(root, "issue");
+        var quake = Child(root, "earthquake");
         var id = MessageId(root);
         var eventId = Text(issue, "eventId");
         return new EewReport(
@@ -98,7 +101,7 @@ public static class MessageParser
             eventId.Length > 0 ? eventId : id,
             int.TryParse(Text(issue, "serial"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var serial) ? serial : 0,
             Time(issue, "time"), Flag(root, "test"), Flag(root, "cancelled"),
-            ParseHypocenter(Child(root, "earthquake")),
+            Time(quake, "originTime"), ParseHypocenter(quake),
             [.. Items(root, "areas").Select(a => new EewArea(
                 Text(a, "pref"), Text(a, "name"),
                 (int)(Number(a, "scaleFrom") ?? Intensity.Unknown), (int)(Number(a, "scaleTo") ?? Intensity.Unknown),

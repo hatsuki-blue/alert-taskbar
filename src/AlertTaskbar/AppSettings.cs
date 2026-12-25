@@ -1,10 +1,23 @@
-using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Win32;
 
 namespace AlertTaskbar;
 
-internal enum StripPosition { Right, Left, Hidden }
+/// <summary>値は設定ファイルに保存されるので変えないこと。</summary>
+internal enum StripPosition
+{
+    /// <summary>時計の左隣に自動で置く。</summary>
+    Auto = 0,
+    Left = 1,
+    Hidden = 2,
+    /// <summary>ドラッグで決めた位置。</summary>
+    Custom = 3,
+}
+
+/// <param name="FromRight">タスクバーの右端からの距離なら true、左端からなら false。</param>
+/// <param name="Distance">端までの距離 (96dpi 換算)。</param>
+internal sealed record StripPlacement(StripPosition Position, bool FromRight = false, double Distance = 0);
 
 internal sealed record AppSettings
 {
@@ -22,15 +35,29 @@ internal sealed record AppSettings
     public int NotifyScale { get; init; } = 30;
     public bool NotifyAllEew { get; init; }
     public bool PlaySound { get; init; } = true;
-    public StripPosition StripPosition { get; init; } = StripPosition.Right;
-    /// <summary>タスクバー上の表示位置の微調整 (右方向が正)。</summary>
-    public int StripOffset { get; init; }
+    public StripPosition StripPosition { get; init; }
+    public bool StripFromRight { get; init; }
+    public double StripDistance { get; init; }
+
+    /// <summary>1.0.0 にあった「位置の微調整」。読み込み時にドラッグ位置へ置き換える。</summary>
+    [JsonPropertyName("StripOffset"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int LegacyStripOffset { get; init; }
+
+    [JsonIgnore]
+    public StripPlacement Placement
+    {
+        get => new(StripPosition, StripFromRight, StripDistance);
+        init => (StripPosition, StripFromRight, StripDistance) = (value.Position, value.FromRight, value.Distance);
+    }
 
     public static AppSettings Load()
     {
         try
         {
-            return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+            if (settings is { LegacyStripOffset: > 0 and var offset, StripPosition: StripPosition.Left })
+                settings = settings with { Placement = new StripPlacement(StripPosition.Custom, FromRight: false, offset) };
+            return settings with { LegacyStripOffset = 0 };
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {

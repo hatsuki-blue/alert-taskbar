@@ -20,7 +20,6 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _allEew = new() { Text = "現在地が対象外の緊急地震速報も通知する", AutoSize = true };
     private readonly CheckBox _sound = new() { Text = "通知音を鳴らす", AutoSize = true };
     private readonly ComboBox _position = CreateCombo(210);
-    private readonly NumericUpDown _offset = new() { Minimum = -3000, Maximum = 3000, Increment = 10, Width = 80 };
     private readonly CheckBox _startup = new() { Text = "Windows の起動時に自動で開始する", AutoSize = true };
 
     /// <summary>「保存」が押されたとき、新しい設定と、自動起動するかどうかを渡す。</summary>
@@ -44,7 +43,7 @@ internal sealed class SettingsForm : Form
         _pref.Items.AddRange([.. catalog.Prefectures]);
         _scale.Items.AddRange([.. Intensity.Levels.Select(s => new Choice<int>($"震度{Intensity.Label(s)}以上", s))]);
         _position.Items.AddRange([
-            new Choice<StripPosition>("右側（時計の左隣）", StripPosition.Right),
+            new Choice<StripPosition>("自動（時計の左隣）", StripPosition.Auto),
             new Choice<StripPosition>("左端", StripPosition.Left),
             new Choice<StripPosition>("表示しない（通知アイコンのみ）", StripPosition.Hidden)]);
 
@@ -66,7 +65,7 @@ internal sealed class SettingsForm : Form
             _sound));
         layout.Controls.Add(CreateGroup("表示",
             CreateRow(CreateLabel("タスクバー上の位置"), _position),
-            CreateRow(CreateLabel("位置の微調整（右へ＋ / 左へ－）"), _offset),
+            CreateNote("タスクバー上の表示は、マウスで左右にドラッグして好きな位置に動かせます。"),
             _startup));
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };
         buttons.Controls.AddRange([cancel, ok]);
@@ -79,10 +78,10 @@ internal sealed class SettingsForm : Form
 
         Select(catalog.Find(settings.Pref, settings.Municipality));
         SelectValue(_scale, settings.NotifyScale);
-        SelectValue(_position, settings.StripPosition);
+        if (settings.StripPosition == StripPosition.Custom) SelectDraggedPosition();
+        else SelectValue(_position, settings.StripPosition);
         _allEew.Checked = settings.NotifyAllEew;
         _sound.Checked = settings.PlaySound;
-        _offset.Value = Math.Clamp(settings.StripOffset, (int)_offset.Minimum, (int)_offset.Maximum);
         _startup.Checked = runAtStartup;
         ShowArea();
         ResumeLayout(true);
@@ -129,6 +128,14 @@ internal sealed class SettingsForm : Form
         combo.SelectedItem = combo.Items.OfType<Choice<T>>().FirstOrDefault(c => Equals(c.Value, value)) ?? combo.Items[0];
 
     private static T SelectedValue<T>(ComboBox combo) => ((Choice<T>)combo.SelectedItem!).Value;
+
+    /// <summary>帯がドラッグされた位置にあることを選択欄に反映する。</summary>
+    public void SelectDraggedPosition()
+    {
+        if (!_position.Items.OfType<Choice<StripPosition>>().Any(c => c.Value == StripPosition.Custom))
+            _position.Items.Insert(0, new Choice<StripPosition>("ドラッグで決めた位置", StripPosition.Custom));
+        SelectValue(_position, StripPosition.Custom);
+    }
 
     private void Select(Municipality? municipality)
     {
@@ -200,7 +207,6 @@ internal sealed class SettingsForm : Form
             NotifyAllEew = _allEew.Checked,
             PlaySound = _sound.Checked,
             StripPosition = SelectedValue<StripPosition>(_position),
-            StripOffset = (int)_offset.Value,
         };
         Saved?.Invoke(result, _startup.Checked);
         Close();

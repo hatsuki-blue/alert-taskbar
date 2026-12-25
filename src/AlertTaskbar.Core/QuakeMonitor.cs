@@ -4,6 +4,23 @@ namespace AlertTaskbar.Core;
 /// <param name="ReceivedTimestamp">受信時の <see cref="TimeProvider.GetTimestamp"/>。</param>
 public sealed record EewStatus(EewReport Report, EewArea? Local, bool IsDrill, long ReceivedTimestamp)
 {
+    /// <summary>地震発生からの経過時間。<see cref="TimeToArrival"/> と同じくPCの時計には頼らない。</summary>
+    public TimeSpan? TimeSinceOrigin(TimeProvider time)
+    {
+        if (Report.OriginTime is not { } origin || Report.ReceivedAt is not { } received) return null;
+        var delay = received - origin;
+        return delay < TimeSpan.Zero || delay > TimeSpan.FromMinutes(10) ? null : delay + time.GetElapsedTime(ReceivedTimestamp);
+    }
+
+    /// <summary>地図の塗り分け用に、警報の対象区域ごとの予想震度をまとめたもの。</summary>
+    public IReadOnlyDictionary<AreaShape, int> AreaIntensities(AreaCatalog catalog)
+    {
+        var result = new Dictionary<AreaShape, int>();
+        foreach (var a in Report.Areas)
+            if (a.PeakScale > 0 && catalog.FindArea(a.Name) is { } shape) result[shape] = Math.Max(result.GetValueOrDefault(shape), a.PeakScale);
+        return result;
+    }
+
     public int MaxScale => Report.Areas.Select(a => a.PeakScale).DefaultIfEmpty(Intensity.Unknown).Max();
 
     /// <summary>

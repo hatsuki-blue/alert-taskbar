@@ -14,13 +14,19 @@ internal sealed record StripContent(int BadgeScale, string Line1, string Line2, 
 internal sealed class TaskbarStrip : Form
 {
     private const int LogicalWidth = 300;
+    private const int ChecksBeforeHiding = 3;
 
     private readonly System.Windows.Forms.Timer _placementTimer = new() { Interval = 500 };
     private readonly NativeMethods.WinEventProc _foregroundChanged;
     private readonly nint _hook;
     private StripContent _content = new(-1, Program.AppName, "接続中…");
-    private StripPosition _position;
-    private int _offset;
+    private StripPlacement _placement = new(StripPosition.Auto);
+    /// <summary>ドラッグ中の、帯の左端からつかんだ位置までの距離。</summary>
+    private int? _grabX;
+    private int _pressedX;
+    private bool _dragging;
+    private Rectangle _bar;
+    private int _missedChecks;
     private bool _hovered;
     private bool _isLight;
     private Rectangle _placed;
@@ -49,6 +55,9 @@ internal sealed class TaskbarStrip : Form
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool KeepOrder { get; set; }
 
+    /// <summary>ドラッグで位置が決まったとき。</summary>
+    public event Action<StripPlacement>? Moved;
+
     protected override bool ShowWithoutActivation => true;
 
     protected override CreateParams CreateParams
@@ -62,10 +71,10 @@ internal sealed class TaskbarStrip : Form
         }
     }
 
-    public void Configure(StripPosition position, int offset)
+    public void Configure(StripPlacement placement)
     {
-        (_position, _offset) = (position, offset);
-        _placementTimer.Enabled = position != StripPosition.Hidden;
+        _placement = placement;
+        _placementTimer.Enabled = placement.Position != StripPosition.Hidden;
         UpdatePlacement();
     }
 
@@ -78,12 +87,19 @@ internal sealed class TaskbarStrip : Form
 
     private void UpdatePlacement()
     {
-        if (IsDisposed) return;
-        if (_position == StripPosition.Hidden || FindPlacement() is not { } bounds)
+        if (IsDisposed || _dragging) return;
+        if (_placement.Position == StripPosition.Hidden)
         {
             if (Visible) Hide();
             return;
         }
+        if (FindPlacement() is not { } bounds)
+        {
+            // 画面の切り替わりなどで一瞬だけ条件に当てはまったときに、ちらつかせない
+            if (++_missedChecks >= ChecksBeforeHiding && Visible) Hide();
+            return;
+        }
+        _missedChecks = 0;
 
         var isLight = AppSettings.IsTaskbarLight;
         var changed = bounds != _placed || isLight != _isLight || !Visible;
@@ -109,6 +125,7 @@ internal sealed class TaskbarStrip : Form
         if (Rectangle.Intersect(bar, screen).Height < bar.Height * 0.6) return null;
         if (IsFullScreenAppActive(taskbar, screen)) return null;
 
+        _bar = bar;
         var right = bar.Right;
         var tray = NativeMethods.FindWindowEx(taskbar, 0, "TrayNotifyWnd", null);
         if (tray != 0 && NativeMethods.GetWindowRect(tray, out var trayRect) && trayRect.Left > bar.Left + bar.Width / 4)
@@ -117,20 +134,31 @@ internal sealed class TaskbarStrip : Form
         var scale = DeviceDpi / 96f;
         var width = (int)(LogicalWidth * scale);
         var margin = (int)(6 * scale);
-        var x = _position == StripPosition.Left ? bar.Left + margin : right - width - margin;
-        x = Math.Clamp(x + (int)(_offset * scale), bar.Left, Math.Max(bar.Left, bar.Right - width));
-        return new Rectangle(x, bar.Top, width, bar.Height);
+        var x = _placement switch
+        {
+            { Position: StripPosition.Left } => bar.Left + margin,
+            { Position: StripPosition.Custom, FromRight: true, Distance: var d } => bar.Right - width - (int)Math.Round(d * scale),
+            { Position: StripPosition.Custom, Distance: var d } => bar.Left + (int)Math.Round(d * scale),
+            _ => right - width - margin,
+        };
+        return new Rectangle(ClampToBar(x, width), bar.Top, width, bar.Height);
     }
+
+    private int ClampToBar(int x, int width) => Math.Clamp(x, _bar.Left, Math.Max(_bar.Left, _bar.Right - width));
 
     private static bool IsFullScreenAppActive(nint taskbar, Rectangle screen)
     {
         var window = NativeMethods.GetForegroundWindow();
         if (window == 0 || window == taskbar || !NativeMethods.GetWindowRect(window, out var rect)) return false;
         if (!rect.ToRectangle().Contains(screen)) return false;
+        // デスクトップやタスクビューなど、エクスプローラー自身の画面は全画面アプリではない
+        NativeMethods.GetWindowThreadProcessId(window, out var process);
+        NativeMethods.GetWindowThreadProcessId(taskbar, out var explorer);
+        if (process == explorer) return false;
         var name = new char[64];
         var length = NativeMethods.GetClassName(window, name, name.Length);
-        // デスクトップ自体は画面全体を覆うウィンドウなので除外する
-        return new string(name, 0, length) is not ("Progman" or "WorkerW" or "#32769" or "Windows.UI.Core.CoreWindow" or "XamlExplorerHostIslandWindow");
+        // スタートメニューや検索も、画面全体を覆う透明なウィンドウを持つ
+        return new string(name, 0, length) != "Windows.UI.Core.CoreWindow";
     }
 
     private void Render()
@@ -191,6 +219,65 @@ internal sealed class TaskbarStrip : Form
         base.OnMouseLeave(e);
         _hovered = false;
         if (Visible) Render();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        _pressedX = Cursor.Position.X;
+        _grabX = _pressedX - _placed.X;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_grabX is not { } grab) return;
+        var x = Cursor.Position.X;
+        // 少し動いただけならクリックとして扱う
+        if (!_dragging && Math.Abs(x - _pressedX) <= Math.Max(4, SystemInformation.DragSize.Width) * DeviceDpi / 96) return;
+        if (!_dragging)
+        {
+            _dragging = true;
+            Cursor = Cursors.SizeWE;
+        }
+        var moved = ClampToBar(x - grab, _placed.Width);
+        if (moved == _placed.X) return;
+        _placed.X = moved;
+        Render();
+    }
+
+    /// <summary>ドラッグし終えたときの指を離す操作は、クリックとして扱わない。</summary>
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        if (!_dragging) base.OnMouseClick(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        EndDrag();
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture) EndDrag();
+    }
+
+    private void EndDrag()
+    {
+        _grabX = null;
+        if (!_dragging) return;
+        _dragging = false;
+        Cursor = Cursors.Hand;
+        // 画面の大きさが変わっても見た目の位置が保たれるよう、近い方の端からの距離で覚える
+        var scale = DeviceDpi / 96f;
+        int fromLeft = _placed.Left - _bar.Left, fromRight = _bar.Right - _placed.Right;
+        _placement = fromRight < fromLeft
+            ? new StripPlacement(StripPosition.Custom, FromRight: true, Math.Round(fromRight / scale, 2))
+            : new StripPlacement(StripPosition.Custom, FromRight: false, Math.Round(fromLeft / scale, 2));
+        Moved?.Invoke(_placement);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) { }

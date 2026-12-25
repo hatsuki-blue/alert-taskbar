@@ -43,6 +43,10 @@ internal sealed class TrayApp : ApplicationContext
         _tray.MouseClick += (_, e) => OnClick(e.Button, Cursor.Position);
         _strip.MouseClick += (_, e) => OnClick(e.Button, new Point(Cursor.Position.X, _strip.PlacedBounds?.Top ?? Cursor.Position.Y));
 
+        _strip.Moved += OnStripMoved;
+        _list.QuakeSelected += quake => _popup.ShowDetail(quake, _list.Bounds);
+        _list.VisibleChanged += (_, _) => { if (!_list.Visible) _popup.CloseDetail(); };
+
         _monitor.EewAlert += OnEewAlert;
         _monitor.QuakeAlert += OnQuakeAlert;
         _monitor.Changed += OnMonitorChanged;
@@ -75,7 +79,7 @@ internal sealed class TrayApp : ApplicationContext
         _monitor.Home = _monitor.Catalog.Find(_settings.Pref, _settings.Municipality);
         _monitor.NotifyScale = _settings.NotifyScale;
         _monitor.NotifyAllEew = _settings.NotifyAllEew;
-        _strip.Configure(_settings.StripPosition, _settings.StripOffset);
+        _strip.Configure(_settings.Placement);
         OnMonitorChanged();
     }
 
@@ -309,17 +313,35 @@ internal sealed class TrayApp : ApplicationContext
 
     private void SaveSettings(AppSettings settings, bool runAtStartup)
     {
-        _settings = settings;
+        // 設定画面を開いている間に帯が動かされていたら、その位置を使う
+        _settings = settings.StripPosition == StripPosition.Custom
+            ? settings with { Placement = _settings.Placement }
+            : settings;
         ApplySettings();
         try
         {
-            settings.Save();
+            _settings.Save();
             AppSettings.RunAtStartup = runAtStartup;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             MessageBox.Show($"設定を保存できませんでした。次回の起動時には元の設定に戻ります。\n{e.Message}",
                 Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void OnStripMoved(StripPlacement placement)
+    {
+        _settings = _settings with { Placement = placement };
+        _settingsForm?.SelectDraggedPosition();
+        try
+        {
+            _settings.Save();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // 位置を覚えられないだけなので、操作は妨げず記録にとどめる
+            ErrorLog.Write(e);
         }
     }
 

@@ -11,13 +11,16 @@ internal static class DrillScenario
     {
         var eventId = $"DRILL-{Guid.NewGuid():N}";
         var start = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9));
-        var hypocenter = new Hypocenter("訓練用の震源", home.Lat, home.Lon, 40, 6.8);
+        // 地図で波が近づく様子が分かるよう、現在地から少し離れた場所を震源にする
+        var origin = start.AddSeconds(-8);
+        var epicenter = Geo.Destination(home.Location, 120, 95);
+        var hypocenter = new Hypocenter("訓練用の震源", epicenter.Lat, epicenter.Lon, 30, 6.8);
 
         FeedMessage Eew(int serial, int from, int to)
         {
             var now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9));
             var area = new EewArea(home.Pref, home.Area, from, to, "10", start.AddSeconds(20));
-            return new EewReport($"{eventId}-{serial}", now, eventId, serial, now, false, false, hypocenter, [area]);
+            return new EewReport($"{eventId}-{serial}", now, eventId, serial, now, false, false, origin, hypocenter, [area]);
         }
 
         return

@@ -11,8 +11,6 @@ internal static class Program
     private static void Main(string[] args)
     {
         using var mutex = new Mutex(initiallyOwned: true, @"Local\AlertTaskbar.SingleInstance", out var isFirst);
-        if (!isFirst) return;
-
         // 常駐して警報を待つアプリなので、画面処理の一時的なエラーでは終了せず、記録して続ける
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => ErrorLog.Write(e.Exception);
@@ -20,6 +18,12 @@ internal static class Program
         TaskScheduler.UnobservedTaskException += (_, e) => ErrorLog.Write(e.Exception);
 
         ApplicationConfiguration.Initialize();
+        if (!isFirst)
+        {
+            MessageBox.Show("すでに起動しています。\n\n新しい版に入れ替えるときは、タスクバーの表示か通知領域のアイコンを右クリックして" +
+                            "「終了」を選んでから、もう一度起動してください。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         Application.Run(new TrayApp(
             UriArgument(args, "--ws") ?? P2pQuakeClient.DefaultSocketUri,
             UriArgument(args, "--api") ?? P2pQuakeClient.DefaultApiBaseUri));

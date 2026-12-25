@@ -18,12 +18,14 @@
 import json
 import sys
 
+import shapely
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.strtree import STRtree
 
 SCALE = 1000          # 座標は 1/1000 度 (約100m) の整数で持つ
 TOLERANCE = 0.002     # 境界線の簡略化 (約200m)
 MIN_SPLIT = 0.05      # これ以上の面積が別区域なら項目を分ける
+MAP_TOLERANCE = 0.01  # 地図表示用の区域境界の簡略化 (約1km)
 MIN_RING = 2e-6       # これより小さい島 (平方度) は省く。ただし最大の面は必ず残す
 SPLIT_LABEL = {
     ("薩摩川内市", "鹿児島県甑島"): "薩摩川内市（甑島）",
@@ -37,14 +39,14 @@ def polygons(geometry):
     return [g for g in getattr(geometry, "geoms", []) if isinstance(g, Polygon) and g.area > 0]
 
 
-def encode(geometry):
+def encode(geometry, tolerance=TOLERANCE):
     """外周だけを [x0, y0, dx1, dy1, ...] の差分列にする。"""
     parts = sorted(polygons(geometry), key=lambda p: p.area, reverse=True)
     rings = []
     for i, part in enumerate(parts):
         if i > 0 and part.area < MIN_RING:
             continue
-        simplified = part.simplify(TOLERANCE)
+        simplified = part.simplify(tolerance) if tolerance else part
         points = [(round(x * SCALE), round(y * SCALE)) for x, y in simplified.exterior.coords]
         deduped = [p for j, p in enumerate(points) if j == 0 or p != points[j - 1]]
         if len(deduped) < 4:
@@ -105,11 +107,15 @@ def main(municipalities_path, areas_path, output_path):
     if missing:
         sys.exit(f"市区町村が割り当たらない区域があります: {missing}")
 
+    # 隣り合う区域の境界を共有したまま簡略化し、地図に隙間や重なりを作らない
+    map_shapes = shapely.coverage_simplify(area_shapes, MAP_TOLERANCE)
+
     with open(output_path, "w", encoding="utf-8", newline="\n") as f:
         f.write('{"source":"国土数値情報 行政区域データ(国土交通省, CC BY 4.0) / '
                 '地震情報・細分区域GISデータ(気象庁) を加工",\n"areas":[\n')
-        f.write(",\n".join(json.dumps({"name": n, "pref": used[n]}, ensure_ascii=False, separators=(",", ":"))
-                           for n in area_names))
+        f.write(",\n".join(json.dumps({"name": n, "pref": used[n], "rings": encode(g, tolerance=0)},
+                                      ensure_ascii=False, separators=(",", ":"))
+                           for n, g in zip(area_names, map_shapes)))
         f.write('\n],\n"municipalities":[\n')
         f.write(",\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in rows))
         f.write("\n]}\n")

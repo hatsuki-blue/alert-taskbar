@@ -11,6 +11,7 @@ public sealed class QuakeRecord
     private readonly Dictionary<QuakeReportType, QuakeReport> _reports = [];
     /// <summary>画面更新のたびに全観測点を調べ直さないための、直近の計算結果。</summary>
     private (Municipality Home, LocalIntensity? Value)? _localCache;
+    private IReadOnlyDictionary<AreaShape, int>? _areaCache;
 
     public QuakeRecord(QuakeReport first, bool isDrill = false)
     {
@@ -63,8 +64,23 @@ public sealed class QuakeRecord
     {
         _reports[report.Type] = report;
         _localCache = null;
+        _areaCache = null;
         if (report.Hypocenter.Name.Length > 0) Hypocenter = report.Hypocenter;
         if (report.DomesticTsunami is not ("" or "Unknown")) DomesticTsunami = report.DomesticTsunami;
+    }
+
+    /// <summary>地図の塗り分け用に、区域ごとの最大震度をまとめたもの。</summary>
+    public IReadOnlyDictionary<AreaShape, int> AreaIntensities(AreaCatalog catalog)
+    {
+        if (_areaCache is not null) return _areaCache;
+        var result = new Dictionary<AreaShape, int>();
+        foreach (var point in BestPoints?.Points ?? [])
+        {
+            var name = point.IsArea ? point.Address : catalog.FindByStation(point.Pref, point.Address)?.Area;
+            if (name is null || point.Scale <= 0 || catalog.FindArea(name) is not { } area) continue;
+            result[area] = Math.Max(result.GetValueOrDefault(area), point.Scale);
+        }
+        return _areaCache = result;
     }
 
     public LocalIntensity? LocalIntensityAt(Municipality? home, AreaCatalog catalog)

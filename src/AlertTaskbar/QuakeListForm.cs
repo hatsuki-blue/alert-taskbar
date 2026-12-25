@@ -10,6 +10,10 @@ internal sealed class QuakeListForm : Form
 
     private readonly QuakeMonitor _monitor;
     private readonly ListBox _list;
+    private bool _reloading;
+
+    /// <summary>行が選ばれたとき。</summary>
+    public event Action<QuakeRecord>? QuakeSelected;
 
     public QuakeListForm(QuakeMonitor monitor)
     {
@@ -30,6 +34,10 @@ internal sealed class QuakeListForm : Form
             IntegralHeight = false,
         };
         _list.DrawItem += DrawRow;
+        _list.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_reloading && _list.SelectedItem is QuakeRecord quake) QuakeSelected?.Invoke(quake);
+        };
         Controls.Add(_list);
         Deactivate += (_, _) => Hide();
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Hide(); };
@@ -42,6 +50,7 @@ internal sealed class QuakeListForm : Form
         int Scaled(int value) => (int)(value * scale);
 
         _list.ItemHeight = Math.Min(255, Scaled(RowHeight));
+        _list.ClearSelected();
         Reload();
         var rows = Math.Clamp(_list.Items.Count, 1, VisibleRows);
         var size = new Size(Scaled(LogicalWidth), Scaled(HeaderHeight + FooterHeight) + _list.ItemHeight * rows);
@@ -58,12 +67,14 @@ internal sealed class QuakeListForm : Form
 
     public void Reload()
     {
-        var selected = _list.SelectedIndex;
+        var selected = _list.SelectedItem;
+        _reloading = true;
         _list.BeginUpdate();
         _list.Items.Clear();
         _list.Items.AddRange([.. _monitor.Records]);
-        if (selected >= 0 && selected < _list.Items.Count) _list.SelectedIndex = selected;
+        _list.SelectedItem = selected;
         _list.EndUpdate();
+        _reloading = false;
         Invalidate();
     }
 
@@ -83,7 +94,7 @@ internal sealed class QuakeListForm : Form
         g.DrawString(_monitor.Home is { } home ? $"現在地: {home.FullName}" : "現在地: 未登録", small, sub,
             new RectangleF(150, 0, LogicalWidth - 162, HeaderHeight), right);
         var footer = ClientSize.Height / scale - FooterHeight;
-        g.DrawString("左の数字は現在地の震度　情報源: 気象庁（P2P地震情報 経由）", small, sub,
+        g.DrawString("行をクリックすると地図を表示　情報源: 気象庁（P2P地震情報 経由）", small, sub,
             new RectangleF(12, footer, LogicalWidth - 24, FooterHeight), middle);
         if (_list.Items.Count == 0)
             g.DrawString("まだ地震情報を受信していません", small, sub, new RectangleF(12, HeaderHeight, LogicalWidth - 24, RowHeight), middle);
@@ -98,6 +109,12 @@ internal sealed class QuakeListForm : Form
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
         using (var back = new SolidBrush(e.Index % 2 == 0 ? Palette.SurfaceAlt : Palette.Surface)) g.FillRectangle(back, e.Bounds);
+
+        if ((e.State & DrawItemState.Selected) != 0)
+        {
+            using var accent = new SolidBrush(Palette.Accent);
+            g.FillRectangle(accent, e.Bounds.X, e.Bounds.Y, 4 * scale, e.Bounds.Height);
+        }
 
         RectangleF Area(float x, float y, float width, float height) =>
             new(e.Bounds.X + x * scale, e.Bounds.Y + y * scale, width * scale, height * scale);
