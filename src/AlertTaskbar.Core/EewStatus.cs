@@ -56,16 +56,17 @@ public sealed record EewStatus(EewReport Report, EewArea? Local, bool IsDrill, l
     /// <summary>登録地点への揺れの到達について、画面に出す内容。</summary>
     public ArrivalForecast ArrivalAt(Municipality? home, TimeProvider time)
     {
-        if (Local is { } local)
+        if (Local is { Arrival: not EewArrival.Unstated } local)
         {
             if (TimeToArrival(time) is { } left)
                 return left > TimeSpan.Zero ? new ArrivalForecast(ArrivalKind.Official, left) : new ArrivalForecast(ArrivalKind.Arrived);
             return new ArrivalForecast(local.Arrival == EewArrival.Arrived ? ArrivalKind.Arrived : ArrivalKind.Imminent);
         }
 
-        if (home is null || TimeSinceOrigin(time) is not { } elapsed || WaveModel.Create(Report, null, home) is not { } wave ||
-            !WaveModel.MayBeFelt(Report.Hypocenter.Magnitude, Geo.DistanceKm(wave.Epicenter, home.Location)))
-            return new ArrivalForecast(ArrivalKind.None);
+        // 強い揺れの予想が出ているのに時間が分からなければ、すぐに届くものとして扱う
+        var unknown = new ArrivalForecast(Local is null ? ArrivalKind.None : ArrivalKind.Imminent);
+        if (home is null || TimeSinceOrigin(time) is not { } elapsed || WaveModel.Create(Report, null, home) is not { } wave) return unknown;
+        if (Local is null && !WaveModel.MayBeFelt(Report.Hypocenter.Magnitude, Geo.DistanceKm(wave.Epicenter, home.Location))) return unknown;
         var remaining = wave.SWaveTravelTime(home.Location) - elapsed;
         return remaining > TimeSpan.Zero ? new ArrivalForecast(ArrivalKind.Estimate, remaining) : new ArrivalForecast(ArrivalKind.Arrived);
     }

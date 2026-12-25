@@ -57,9 +57,15 @@ public abstract class FeedClient(FeedSource source) : IDisposable
 }
 
 /// <summary>WebSocket での常時接続。切れたら自動でつなぎ直し、つなぐたびに直前の情報を取りに行く。</summary>
-public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedClient(source)
+/// <param name="socketUri">接続先。接続のたびに決める配信元では null にして <see cref="PrepareAsync"/> で決める。</param>
+public abstract class SocketFeedClient(FeedSource source, Uri? socketUri) : FeedClient(source)
 {
-    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(15);
+    /// <summary>つなぎ直しを続けて失敗したときの、間隔の上限。</summary>
+    protected virtual TimeSpan MaxRetryDelay => TimeSpan.FromSeconds(15);
+    /// <summary>安定していた接続が切れたとき、つなぎ直すまでに待つ時間。</summary>
+    protected virtual TimeSpan FirstRetryDelay => TimeSpan.Zero;
+    /// <summary>応答のない接続を見つけるための、呼びかけの間隔と応答を待つ時間。大地震の直後は回線が混むので、短くしすぎない。</summary>
+    protected virtual (TimeSpan Interval, TimeSpan Timeout) KeepAlive => (TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
     /// <summary>これより長く続いた接続は、正常だったとみなす。</summary>
     private static readonly TimeSpan StableConnection = TimeSpan.FromSeconds(30);
 
@@ -101,7 +107,7 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
             {
                 await StayConnectedAsync(token);
             }
-            catch (Exception e) when (!token.IsCancellationRequested)
+            catch (Exception e) when (!token.IsCancellationRequested && !IsFatal(e))
             {
                 Trace.WriteLine($"{Source}: {e.Message}");
             }
@@ -109,14 +115,22 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
             OnState(FeedState.Disconnected);
             // 安定していた接続が切れたら、すぐにつなぎ直す。続けて失敗したら間隔を延ばす。
             // つながった直後に切られるのが続くときも、配信元に負担をかけないよう間隔を延ばす
-            if (Stopwatch.GetElapsedTime(startedAt) > StableConnection)
-            {
-                failures = 0;
-                continue;
-            }
-            await _refresh.WaitAsync(TimeSpan.FromSeconds(Math.Min(MaxRetryDelay.TotalSeconds, Math.Pow(2, failures++))), token);
+            var wasStable = Stopwatch.GetElapsedTime(startedAt) > StableConnection;
+            if (wasStable) failures = 0;
+            var delay = wasStable ? FirstRetryDelay : TimeSpan.FromSeconds(Math.Min(MaxRetryDelay.TotalSeconds, Math.Pow(2, failures++)));
+            if (delay > TimeSpan.Zero) await WaitBeforeRetryAsync(delay, token);
         }
     }
+
+    /// <summary>次につなぎ直すまで待つ。<see cref="Refresh"/> が呼ばれたら、待つのをやめる。</summary>
+    protected virtual Task WaitBeforeRetryAsync(TimeSpan delay, CancellationToken token) => _refresh.WaitAsync(delay, token);
+
+    /// <summary>つなぎ直しても直らない失敗か。そうなら受信を終える。</summary>
+    protected virtual bool IsFatal(Exception e) => false;
+
+    /// <summary>接続先を決め、認証など接続に必要な設定をする。</summary>
+    protected virtual Task<Uri> PrepareAsync(ClientWebSocketOptions options, CancellationToken token) =>
+        Task.FromResult(socketUri ?? throw new InvalidOperationException("接続先が決まっていません"));
 
     /// <summary>接続が切れるまで受信を続ける。</summary>
     private async Task StayConnectedAsync(CancellationToken token)
@@ -144,7 +158,7 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
                         // 新しい方がつながってから古い方を閉じ、受信の空白を作らない
                         next = await ConnectAsync(token);
                     }
-                    catch (Exception e) when (!token.IsCancellationRequested)
+                    catch (Exception e) when (!token.IsCancellationRequested && !IsFatal(e))
                     {
                         // 切り替えに失敗しても、今の接続が生きている限りそのまま使う
                         Trace.WriteLine($"{Source}: 切り替えを見送りました: {e.Message}");
@@ -182,15 +196,13 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
         var socket = new ClientWebSocket();
         try
         {
-            // 応答のない接続を、最長20秒で見つけて再接続する。大地震の直後は回線が混むので、応答はこれ以上短く区切らない
-            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
-            socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
+            (socket.Options.KeepAliveInterval, socket.Options.KeepAliveTimeout) = KeepAlive;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(ConnectTimeout);
             lock (_refresh) _connecting = timeout;
             try
             {
-                await socket.ConnectAsync(socketUri, timeout.Token);
+                await socket.ConnectAsync(await PrepareAsync(socket.Options, timeout.Token), timeout.Token);
             }
             finally
             {

@@ -44,15 +44,20 @@ internal sealed class TrayApp : ApplicationContext
     private readonly System.Windows.Forms.Timer _networkSettled = new() { Interval = 700 };
     /// <summary>つながっていない配信元と、切れた時点。</summary>
     private readonly Dictionary<FeedSource, long> _offlineSince = [];
+    private readonly Uri _axisApiUri;
+    /// <summary>AXIS のトークンが使えなかった理由。使えているか、まだ試していなければ null。</summary>
+    private AxisTokenProblem? _axisProblem;
+    private AxisForm? _axisForm;
     private SettingsForm? _settingsForm;
     private (string Text, int Scale, TsunamiGrade Tsunami, bool Offline)? _iconState;
     private bool _isRefreshQueued;
     /// <summary>最後に音を鳴らした緊急地震速報と、そのときの予想震度。</summary>
     private (string EventId, int Scale) _sounded = ("", Intensity.Unknown);
 
-    public TrayApp(IReadOnlyList<Func<QuakeMonitor, FeedClient>> feedFactories)
+    /// <param name="axisApiUri">AXIS の接続先。利用者がトークンを登録したときだけ使う。</param>
+    public TrayApp(IReadOnlyList<Func<QuakeMonitor, FeedClient>> feedFactories, Uri axisApiUri)
     {
-        _feedFactories = feedFactories;
+        (_feedFactories, _axisApiUri) = (feedFactories, axisApiUri);
         SynchronizationContext.SetSynchronizationContext(_ui = new WindowsFormsSynchronizationContext());
         _strip = new TaskbarStrip(AreaCatalog.Default, _ui);
         _monitor = new QuakeMonitor(AreaCatalog.Default, _time);
@@ -132,10 +137,11 @@ internal sealed class TrayApp : ApplicationContext
         _feed.Cancel();
         var stop = _feed = new CancellationTokenSource();
         _clients.Clear();
-        foreach (var create in _feedFactories)
+        _clients.AddRange(_feedFactories.Select(create => create(_monitor)));
+        _offlineSince.Remove(FeedSource.Axis);
+        if (_settings.AxisToken is { Length: > 0 } token) _clients.Add(CreateAxis(token, stop.Token));
+        foreach (var client in _clients)
         {
-            var client = create(_monitor);
-            _clients.Add(client);
             _offlineSince.TryAdd(client.Source, _time.GetTimestamp());
             client.MessageReceived += message => _ui.Post(_ => Receive(message), null);
             client.HistoryReceived += (messages, now) => _ui.Post(_ =>
@@ -159,6 +165,47 @@ internal sealed class TrayApp : ApplicationContext
                 }
             });
         }
+    }
+
+    private AxisClient CreateAxis(string token, CancellationToken stop)
+    {
+        var client = new AxisClient(_axisApiUri, token, _time)
+        {
+            ConnectionLifetime = TimeSpan.FromHours(12),
+            MayRefreshToken = () =>
+            {
+                if (_time.GetUtcNow() - _settings.AxisRefreshTriedAt < TimeSpan.FromDays(1)) return false;
+                _ui.Send(_ => UpdateSettings(_settings with { AxisRefreshTriedAt = _time.GetUtcNow() }), null);
+                return true;
+            },
+        };
+        client.TokenRefreshed += renewed => _ui.Post(_ => { if (!stop.IsCancellationRequested) UpdateSettings(_settings with { AxisToken = renewed }); }, null);
+        client.TokenFailed += problem => _ui.Post(_ =>
+        {
+            if (stop.IsCancellationRequested) return;
+            _axisProblem = problem;
+            _tray.ShowBalloonTip(15000, Program.AppName, AxisStatus() + "\nほかの配信元では、これまでどおり受信しています。", ToolTipIcon.Warning);
+        }, null);
+        return client;
+    }
+
+    /// <summary>AXIS の今の状態を表す文章。</summary>
+    private string AxisStatus()
+    {
+        if (_settings.AxisToken is not { Length: > 0 } token) return "登録されていません。";
+        if (_axisProblem is { } problem)
+            return problem == AxisTokenProblem.Expired
+                ? "AXIS のトークンの期限が切れました。AXIS のページで発行し直して、登録してください。"
+                : "AXIS のトークンが受け付けられませんでした。AXIS のページで確認して、登録し直してください。";
+        var expiry = AxisToken.ExpiresAt(token) is { } at ? $"有効期限は{at.ToLocalTime():M月d日}で、近づくと自動で更新します。" : "";
+        return (_offlineSince.ContainsKey(FeedSource.Axis) ? "接続しています…" : "受信中です。") + "\n" + expiry;
+    }
+
+    private void SaveAxisToken(string token)
+    {
+        _axisProblem = null;
+        UpdateSettings(_settings with { AxisToken = token, AxisRefreshTriedAt = null });
+        StartFeeds();
     }
 
     private void Receive(FeedMessage message)
@@ -187,9 +234,9 @@ internal sealed class TrayApp : ApplicationContext
     private bool IsOffline(FeedSource source) =>
         _offlineSince.TryGetValue(source, out var since) && _time.GetElapsedTime(since) > DisconnectGrace;
 
-    /// <summary>緊急地震速報は P2P地震情報と Wolfx から、地震情報は気象庁からも届く。すべて切れたら受信できない。</summary>
-    private bool IsEewOffline => IsOffline(FeedSource.P2pQuake) && IsOffline(FeedSource.Wolfx);
-    private bool IsQuakeOffline => IsOffline(FeedSource.P2pQuake) && IsOffline(FeedSource.Wolfx) && IsOffline(FeedSource.Jma);
+    /// <summary>緊急地震速報は P2P地震情報・Wolfx・AXIS から、地震情報は気象庁からも届く。すべて切れたら受信できない。</summary>
+    private bool IsEewOffline => _clients.Where(c => c.Source != FeedSource.Jma).All(c => IsOffline(c.Source));
+    private bool IsQuakeOffline => IsEewOffline && IsOffline(FeedSource.Jma);
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
@@ -398,8 +445,8 @@ internal sealed class TrayApp : ApplicationContext
             status = Program.AppName;
         }
 
-        if (!offline && IsOffline(FeedSource.Wolfx)) status = "緊急地震速報の予報を受信できていません（警報は受信中）\n" + status;
-        else if (!offline && IsOffline(FeedSource.P2pQuake)) status = "予備の経路で受信しています\n" + status;
+        if (!offline && IsOffline(FeedSource.Wolfx) && (IsOffline(FeedSource.Axis) || Client<AxisClient>() is null)) status = "緊急地震速報の予報を受信できていません（警報は受信中）\n" + status;
+        else if (!offline && (IsOffline(FeedSource.P2pQuake) || IsOffline(FeedSource.Wolfx))) status = "予備の経路で受信しています\n" + status;
         var state = (status.Length > 127 ? status[..127] : status, scale, grade, offline);
         if (state == _iconState) return;
         _iconState = state;
@@ -503,9 +550,24 @@ internal sealed class TrayApp : ApplicationContext
         // 設定中に警報が出ても操作できるよう、モーダルにはしない
         _settingsForm = new SettingsForm(_monitor.Catalog, _settings, AppSettings.RunAtStartup);
         _settingsForm.Saved += SaveSettings;
+        _settingsForm.AxisRequested += ShowAxisForm;
         _settingsForm.FormClosed += (_, _) => _settingsForm = null;
         _settingsForm.Show();
         _settingsForm.Activate();
+    }
+
+    private void ShowAxisForm()
+    {
+        if (_axisForm is not null)
+        {
+            _axisForm.Activate();
+            return;
+        }
+        _axisForm = new AxisForm(_settings.AxisToken.Length > 0, AxisStatus);
+        _axisForm.Saved += SaveAxisToken;
+        _axisForm.FormClosed += (_, _) => _axisForm = null;
+        _axisForm.Show(_settingsForm);
+        _axisForm.Activate();
     }
 
     private void SaveSettings(AppSettings settings, bool runAtStartup)
@@ -516,6 +578,8 @@ internal sealed class TrayApp : ApplicationContext
             Placement = settings.StripPosition == StripPosition.Custom ? _settings.Placement : settings.Placement,
             StripMapZoom = _settings.StripMapZoom,
             SeenSpecials = _settings.SeenSpecials,
+            ProtectedAxisToken = _settings.ProtectedAxisToken,
+            AxisRefreshTriedAt = _settings.AxisRefreshTriedAt,
         };
         ApplySettings();
         try
@@ -609,6 +673,7 @@ internal sealed class TrayApp : ApplicationContext
         _drill.Stop();
         _tray.Visible = false;
         _tray.Dispose();
+        _axisForm?.Dispose();
         _settingsForm?.Dispose();
         _popup.Dispose();
         _list.Dispose();

@@ -30,6 +30,8 @@ internal sealed class FakeServer : IAsyncDisposable
     public ConcurrentDictionary<string, string?> Files { get; } = [];
     public int Connections { get; private set; }
     public bool RejectSockets { get; set; }
+    /// <summary>指定すると、このトークンが付いていない要求を断る。</summary>
+    public string? Token { get; set; }
     /// <summary>応答に付ける Cache-Control と Age。</summary>
     public (string CacheControl, int Age)? CacheHeaders { get; set; }
     public Uri SocketUri => new($"ws://127.0.0.1:{Port}/v2/ws");
@@ -55,7 +57,13 @@ internal sealed class FakeServer : IAsyncDisposable
             {
                 return;
             }
-            if (context.Request.IsWebSocketRequest && RejectSockets)
+            if (Token is not null && context.Request.Headers["Authorization"] != "Bearer " + Token)
+            {
+                Requests.Enqueue(context.Request.RawUrl!);
+                context.Response.StatusCode = 401;
+                context.Response.Close();
+            }
+            else if (context.Request.IsWebSocketRequest && RejectSockets)
             {
                 context.Response.StatusCode = 429;
                 context.Response.Close();
@@ -136,16 +144,13 @@ internal sealed class FakeServer : IAsyncDisposable
     }
 }
 
-public class ClientTests
+public abstract class ClientTestBase
 {
-    private readonly ConcurrentQueue<string> _live = [];
-    private readonly ConcurrentQueue<string> _history = [];
-    private readonly ConcurrentQueue<FeedState> _states = [];
+    protected readonly ConcurrentQueue<string> _live = [];
+    protected readonly ConcurrentQueue<string> _history = [];
+    protected readonly ConcurrentQueue<FeedState> _states = [];
 
-    private Task WithClientAsync(FakeServer server, TimeSpan lifetime, Func<Task> body) =>
-        WithClientAsync(new P2pQuakeClient(server.SocketUri, server.ApiUri) { ConnectionLifetime = lifetime }, body);
-
-    private async Task WithClientAsync(FeedClient client, Func<Task> body)
+    protected async Task WithClientAsync(FeedClient client, Func<Task> body)
     {
         using var stop = new CancellationTokenSource();
         using var _ = client;
@@ -164,11 +169,17 @@ public class ClientTests
         }
     }
 
-    private static async Task UntilAsync(Func<bool> condition)
+    protected static async Task UntilAsync(Func<bool> condition)
     {
         for (var i = 0; i < 500 && !condition(); i++) await Task.Delay(20);
         Assert.True(condition(), "時間内に条件を満たしませんでした");
     }
+}
+
+public class ClientTests : ClientTestBase
+{
+    private Task WithClientAsync(FakeServer server, TimeSpan lifetime, Func<Task> body) =>
+        WithClientAsync(new P2pQuakeClient(server.SocketUri, server.ApiUri) { ConnectionLifetime = lifetime }, body);
 
     [Fact]
     public async Task ReceivesHistoryAndLiveMessagesAndSkipsBrokenOnes()

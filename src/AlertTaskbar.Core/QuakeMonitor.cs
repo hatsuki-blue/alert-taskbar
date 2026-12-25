@@ -201,23 +201,33 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
         if (added.IsCancelled) return (added, true);
 
         var usesNew = added.IssuedAt is not { } a || old.IssuedAt is not { } o || a > o ||
-                      // 同時刻なら、すべての報に通し番号が付いている Wolfx を土台にする
-                      (a == o && (added.Source == old.Source || added.Source == FeedSource.Wolfx));
+                      // 同時刻なら、内容のくわしい配信元の方を土台にする
+                      (a == o && Detail(added.Source) >= Detail(old.Source));
         var (main, other) = usesNew ? (added, old) : (old, added);
 
         // Wolfx は毎回すべての区域を伝えるが、P2P地震情報は警報の区域しか伝えない。
         // 警報の区域と、P2P の報では分からない区域は、もう一方から補う
         IReadOnlyList<EewArea> areas = main.Areas;
+        // AXIS は到達時刻を伝えないので、もう一方の報にあれば補う
+        if (main.Areas.Any(x => x.Arrival == EewArrival.Unstated && FindArrival(x) is not null))
+            areas = [.. main.Areas.Select(x => x.Arrival == EewArrival.Unstated && FindArrival(x) is { } known
+                ? x with { Arrival = known.Arrival, ArrivalTime = known.ArrivalTime } : x)];
         if ((other.IsWarning || main.Source == FeedSource.P2pQuake) &&
             other.Areas.Where(x => !main.Areas.Any(y => AreaCatalog.SameArea(x.Name, y.Name))).ToList() is { Count: > 0 } missing)
-            areas = [.. main.Areas, .. missing];
+            areas = [.. areas, .. missing];
 
         var isWarning = main.IsWarning || other.IsWarning;
         // 何も増えていなければ元の報をそのまま返し、無駄な更新を起こさない
         return !usesNew && isWarning == main.IsWarning && ReferenceEquals(areas, main.Areas)
             ? (old, false)
             : (main with { IsWarning = isWarning, Areas = areas }, usesNew);
+
+        EewArea? FindArrival(EewArea area) =>
+            other.Areas.FirstOrDefault(x => x.Arrival is EewArrival.Expected or EewArrival.Arrived && AreaCatalog.SameArea(x.Name, area.Name));
     }
+
+    /// <summary>同じ報の内容のくわしさ。Wolfx は予報を含む全区域と到達時刻、P2P は警報の区域と到達時刻、AXIS は区域と震度だけ。</summary>
+    private static int Detail(FeedSource source) => source switch { FeedSource.Wolfx => 2, FeedSource.P2pQuake => 1, _ => 0 };
 
     /// <summary>
     /// 緊急地震速報と地震情報が同じ地震のものか。余震が続くときに、別の地震の情報で警報を終わらせないようにする。
