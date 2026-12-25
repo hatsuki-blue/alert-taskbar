@@ -104,7 +104,8 @@ internal sealed class SettingsForm : Form
             _sound,
             CreateNote("現在地に震度4以上の予想が出たときと、近くの海岸に津波警報・注意報が出たときは、震度の設定に関係なく通知します。\n" +
                        "通知しない情報も、タスクバーには表示します。\n" +
-                       "ポップアップを出さないときも、タスクバーの表示と通知音は変わりません。"));
+                       "ポップアップを出さないときも、タスクバーの表示と通知音は変わりません。\n" +
+                       "音を止めるときは「通知音を鳴らす」を外してください。Windows の音量ミキサーでこのアプリだけ音を消しても、次に鳴らすときに元に戻します。"));
         layout.Controls.Add(notifications, 1, 0);
         layout.SetRowSpan(notifications, 2);
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };

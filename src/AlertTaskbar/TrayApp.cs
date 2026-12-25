@@ -29,7 +29,11 @@ internal sealed class TrayApp : ApplicationContext
     private readonly QuakeListForm _list;
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 1000 };
+    /// <summary>訓練の進行。動いている間は訓練中。</summary>
     private readonly System.Windows.Forms.Timer _drill = new() { Interval = 200 };
+    private Queue<(TimeSpan After, Func<FeedMessage> Create)> _drillSteps = new();
+    private long _drillStartedAt;
+    private TimeSpan _drillLength;
     private readonly SynchronizationContext _ui;
 
     private AppSettings _settings = AppSettings.Load();
@@ -74,6 +78,7 @@ internal sealed class TrayApp : ApplicationContext
         _notices.SpecialAlert += OnSpecialAlert;
         _notices.Changed += OnMonitorChanged;
         _clock.Tick += (_, _) => UpdateDisplay();
+        _drill.Tick += (_, _) => OnDrillTick();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         KeepStartupPathCurrent();
@@ -428,7 +433,7 @@ internal sealed class TrayApp : ApplicationContext
                 new("最近の地震", ShowList),
                 // 画面はメニューの処理が終わってから開く
                 new("現在地と通知の設定…", () => _ui.Post(_ => ShowSettings(), null)),
-                new("訓練表示（動作確認）", StartDrill),
+                new(_drill.Enabled ? "訓練を最初からやり直す" : "訓練表示（動作確認）", () => _ui.Post(_ => StartDrill(), null)),
                 new("強震モニタを開く（ブラウザ）", OpenKyoshinMonitor),
                 PopupMenu.Item.Separator,
                 .. SettingsForm.SizeNames.Select(n => new PopupMenu.Item($"大きさ: {n.Name}", () => ChangeSize(n.Size), n.Size == _settings.StripSize)),
@@ -526,6 +531,7 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
+    /// <summary>訓練を始める。途中でもう一度選ばれたら、最初からやり直す。</summary>
     private void StartDrill()
     {
         if (_monitor.Home is not { } home)
@@ -533,32 +539,43 @@ internal sealed class TrayApp : ApplicationContext
             ShowSettings();
             return;
         }
+        StopDrill();
         // 本物の警報を訓練で上書きしない
-        if (_drill.Enabled || _monitor.ActiveEew is not null || _notices.Tsunami is { IsLocalInEffect: true }) return;
-
-        var steps = new Queue<(TimeSpan After, Func<FeedMessage> Create)>(DrillScenario.Create(home));
-        var startedAt = _time.GetTimestamp();
-        EventHandler? tick = null;
-        tick = (_, _) =>
+        if (_monitor.ActiveEew is not null || _notices.Tsunami is { IsLocalInEffect: true })
         {
-            var elapsed = _time.GetElapsedTime(startedAt);
-            while (steps.TryPeek(out var step) && step.After <= elapsed)
-            {
-                steps.Dequeue();
-                if (_monitor.ActiveEew is { IsDrill: false }) continue;
-                var message = step.Create();
-                if (message is TsunamiReport tsunami) _notices.HandleDrill(tsunami);
-                else _monitor.HandleDrill(message);
-            }
-            if (elapsed < DrillScenario.ClearAfter(home)) return;
-            _drill.Stop();
-            _drill.Tick -= tick;
-            _monitor.ClearDrill();
-            _notices.ClearDrill();
-            _popup.CloseDrill();
-        };
-        _drill.Tick += tick;
+            MessageBox.Show(_monitor.ActiveEew is not null
+                    ? "本物の緊急地震速報を表示しているため、訓練は始められません。\n表示が終わってから（長くて3分ほど）、もう一度選んでください。"
+                    : "近くの海岸に本物の津波警報・注意報が出ているため、訓練は始められません。",
+                Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        _drillSteps = new(DrillScenario.Create(home));
+        (_drillStartedAt, _drillLength) = (_time.GetTimestamp(), DrillScenario.ClearAfter(home));
         _drill.Start();
+    }
+
+    private void StopDrill()
+    {
+        if (!_drill.Enabled) return;
+        _drill.Stop();
+        _monitor.ClearDrill();
+        _notices.ClearDrill();
+        _popup.CloseDrill();
+    }
+
+    private void OnDrillTick()
+    {
+        var elapsed = _time.GetElapsedTime(_drillStartedAt);
+        while (_drillSteps.TryPeek(out var step) && step.After <= elapsed)
+        {
+            _drillSteps.Dequeue();
+            if (_monitor.ActiveEew is { IsDrill: false }) continue;
+            var message = step.Create();
+            if (message is TsunamiReport tsunami) _notices.HandleDrill(tsunami);
+            else _monitor.HandleDrill(message);
+        }
+        if (elapsed >= _drillLength) StopDrill();
     }
 
     protected override void ExitThreadCore()
