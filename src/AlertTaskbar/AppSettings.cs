@@ -16,6 +16,15 @@ internal enum StripPosition
     Custom = 3,
 }
 
+/// <summary>帯をタスクバーに付ける方法。値は設定ファイルに保存されるので変えないこと。</summary>
+internal enum StripHost
+{
+    /// <summary>タスクバーに組み込む。うまく表示できなければ、自動で重ねる方式にする。</summary>
+    Auto = 0,
+    /// <summary>タスクバーの上に重ねる。</summary>
+    Overlay = 1,
+}
+
 /// <summary>帯の横幅。高さはどれもタスクバーに収める。値は設定ファイルに保存されるので変えないこと。</summary>
 internal enum StripSize
 {
@@ -52,6 +61,7 @@ internal sealed record AppSettings
     public bool ShowEewPopup { get; init; } = true;
     public bool ShowQuakePopup { get; init; } = true;
     public StripSize StripSize { get; init; } = StripSize.Large;
+    public StripHost StripHost { get; init; }
     /// <summary>帯の地図の倍率 (ホイールで変える)。</summary>
     public double StripMapZoom { get; init; } = 1;
     public StripPosition StripPosition { get; init; }

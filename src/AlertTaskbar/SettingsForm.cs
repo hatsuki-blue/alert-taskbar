@@ -37,6 +37,7 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _sound = new() { Text = "通知音を鳴らす", AutoSize = true };
     private readonly ComboBox _size = CreateCombo(260);
     private readonly ComboBox _position = CreateCombo(210);
+    private readonly ComboBox _host = CreateCombo(210);
     private readonly CheckBox _startup = new() { Text = "Windows の起動時に自動で開始する", AutoSize = true };
 
     /// <summary>「保存」が押されたとき、新しい設定と、自動起動するかどうかを渡す。</summary>
@@ -60,6 +61,9 @@ internal sealed class SettingsForm : Form
         _pref.Items.AddRange([.. catalog.Prefectures]);
         _scale.Items.AddRange([.. Intensity.Levels.Select(s => new Choice<int>($"震度{Intensity.Label(s)}以上", s))]);
         _size.Items.AddRange([.. SizeNames.Select(n => new Choice<StripSize>(n.Name, n.Size))]);
+        _host.Items.AddRange([
+            new Choice<StripHost>("組み込む（おすすめ）", StripHost.Auto),
+            new Choice<StripHost>("上に重ねる", StripHost.Overlay)]);
         _position.Items.AddRange([
             new Choice<StripPosition>("自動（時計の左隣）", StripPosition.Auto),
             new Choice<StripPosition>("左端", StripPosition.Left),
@@ -82,6 +86,7 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(CreateGroup("表示",
             CreateRow(CreateLabel("表示の大きさ"), _size),
             CreateRow(CreateLabel("タスクバー上の位置"), _position),
+            CreateRow(CreateLabel("タスクバーへの付け方"), _host),
             CreateNote("表示は左右にドラッグして動かせます。地図の上でマウスホイールを回すと、拡大・縮小できます。"),
             _startup), 0, 1);
         var notifications = CreateGroup("通知",
@@ -117,6 +122,7 @@ internal sealed class SettingsForm : Form
         _eewPopup.Checked = settings.ShowEewPopup;
         _sound.Checked = settings.PlaySound;
         SelectValue(_size, settings.StripSize);
+        SelectValue(_host, settings.StripHost);
         _startup.Checked = runAtStartup;
         ShowArea();
         ResumeLayout(true);
@@ -307,6 +313,7 @@ internal sealed class SettingsForm : Form
             ShowEewPopup = _eewPopup.Checked,
             StripSize = SelectedValue<StripSize>(_size),
             StripPosition = SelectedValue<StripPosition>(_position),
+            StripHost = SelectedValue<StripHost>(_host),
         };
         Saved?.Invoke(result, _startup.Checked);
         Close();
