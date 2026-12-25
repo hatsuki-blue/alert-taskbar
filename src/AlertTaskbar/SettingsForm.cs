@@ -32,7 +32,8 @@ internal sealed class SettingsForm : Form
     private readonly ComboBox _scale = CreateCombo(150);
     private readonly CheckBox _quakePopup = new() { Text = "地震情報のポップアップを出す", AutoSize = true };
     private readonly CheckBox _eewPopup = new() { Text = "緊急地震速報のポップアップを出す", AutoSize = true };
-    private readonly CheckBox _allEew = new() { Text = "現在地が対象外の緊急地震速報も通知する", AutoSize = true };
+    private readonly CheckBox _allEew = new() { Text = "現在地が対象外の警報も通知する", AutoSize = true };
+    private readonly CheckBox _forecast = new() { Text = "弱い揺れの緊急地震速報（予報）も通知する", AutoSize = true };
     private readonly CheckBox _sound = new() { Text = "通知音を鳴らす", AutoSize = true };
     private readonly ComboBox _size = CreateCombo(260);
     private readonly ComboBox _position = CreateCombo(210);
@@ -88,8 +89,10 @@ internal sealed class SettingsForm : Form
             _quakePopup,
             _eewPopup,
             _allEew,
+            _forecast,
             _sound,
-            CreateNote("緊急地震速報（警報）は、現在地が対象なら震度の設定に関係なく通知します。\n" +
+            CreateNote("緊急地震速報で現在地に震度4以上の予想が出たときは、上の設定に関係なく通知します。\n" +
+                       "通知しない速報も、タスクバーには表示します。\n" +
                        "ポップアップを出さないときも、タスクバーの表示と通知音は変わりません。"));
         layout.Controls.Add(notifications, 1, 0);
         layout.SetRowSpan(notifications, 2);
@@ -109,6 +112,7 @@ internal sealed class SettingsForm : Form
         if (settings.StripPosition == StripPosition.Custom) SelectDraggedPosition();
         else SelectValue(_position, settings.StripPosition);
         _allEew.Checked = settings.NotifyAllEew;
+        _forecast.Checked = settings.NotifyForecast;
         _quakePopup.Checked = settings.ShowQuakePopup;
         _eewPopup.Checked = settings.ShowEewPopup;
         _sound.Checked = settings.PlaySound;
@@ -297,6 +301,7 @@ internal sealed class SettingsForm : Form
             Point = _point,
             NotifyScale = SelectedValue<int>(_scale),
             NotifyAllEew = _allEew.Checked,
+            NotifyForecast = _forecast.Checked,
             PlaySound = _sound.Checked,
             ShowQuakePopup = _quakePopup.Checked,
             ShowEewPopup = _eewPopup.Checked,

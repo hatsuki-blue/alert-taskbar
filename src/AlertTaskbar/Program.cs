@@ -6,7 +6,7 @@ internal static class Program
 {
     public const string AppName = "地震速報タスクバー";
 
-    /// <summary>引数: --ws URL --api URL で接続先を変更できる (開発・動作確認用)。</summary>
+    /// <summary>引数 --ws, --api, --wolfx-ws, --wolfx-api で接続先を変更できる (開発・動作確認用)。</summary>
     [STAThread]
     private static void Main(string[] args)
     {
@@ -25,8 +25,14 @@ internal static class Program
             return;
         }
         Application.Run(new TrayApp(
-            UriArgument(args, "--ws") ?? P2pQuakeClient.DefaultSocketUri,
-            UriArgument(args, "--api") ?? P2pQuakeClient.DefaultApiBaseUri));
+        [
+            () => new P2pQuakeClient(
+                UriArgument(args, "--ws") ?? P2pQuakeClient.DefaultSocketUri,
+                UriArgument(args, "--api") ?? P2pQuakeClient.DefaultApiBaseUri),
+            () => new WolfxClient(
+                UriArgument(args, "--wolfx-ws") ?? WolfxClient.DefaultSocketUri,
+                UriArgument(args, "--wolfx-api") ?? WolfxClient.DefaultLatestUri, TimeProvider.System),
+        ]));
     }
 
     private static Uri? UriArgument(string[] args, string name)

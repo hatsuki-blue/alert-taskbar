@@ -14,7 +14,7 @@ public sealed record Municipality(string Pref, string City, string Ward, string 
 }
 
 /// <summary>地図に描く区域の形。各面は (経度, 緯度) の列。</summary>
-public sealed record AreaShape(string Name, (double X, double Y)[][] Rings);
+public sealed record AreaShape(string Name, string Pref, (double X, double Y)[][] Rings);
 
 /// <summary>市区町村と気象庁の区域の対応表。座標や観測点名から市区町村を引く。</summary>
 public sealed class AreaCatalog
@@ -70,7 +70,7 @@ public sealed class AreaCatalog
         foreach (var area in root.GetProperty("areas").EnumerateArray())
         {
             var name = area.GetProperty("name").GetString()!;
-            _areas[Normalize(name)] = new AreaShape(name, [.. area.GetProperty("rings").EnumerateArray().Select(DecodeRing)]);
+            _areas[Normalize(name)] = new AreaShape(name, area.GetProperty("pref").GetString()!, [.. area.GetProperty("rings").EnumerateArray().Select(DecodeRing)]);
         }
 
         foreach (var m in root.GetProperty("municipalities").EnumerateArray())

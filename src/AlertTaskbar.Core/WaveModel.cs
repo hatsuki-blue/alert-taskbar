@@ -14,7 +14,7 @@ public sealed record WaveModel(GeoPoint Epicenter, double DepthKm, double SWaveK
     /// <returns>震源の位置や発生時刻が分からなければ null。</returns>
     public static WaveModel? Create(EewReport report, EewArea? local, Municipality? home)
     {
-        if (report.Hypocenter.Location is not { } epicenter || report.OriginTime is not { } origin) return null;
+        if (report.IsAssumed || report.Hypocenter.Location is not { } epicenter || report.OriginTime is not { } origin) return null;
         var depth = report.Hypocenter.DepthKm ?? DefaultDepthKm;
         var speed = DefaultSWaveSpeed;
         if (home is not null && local?.ArrivalTime is { } arrival && arrival > origin)
@@ -24,6 +24,17 @@ public sealed record WaveModel(GeoPoint Epicenter, double DepthKm, double SWaveK
         }
         return new WaveModel(epicenter, depth, speed);
     }
+
+    /// <summary>S波がある地点に届くまでの、地震発生からの時間。</summary>
+    public TimeSpan SWaveTravelTime(GeoPoint to) =>
+        TimeSpan.FromSeconds(Math.Sqrt(Math.Pow(Geo.DistanceKm(Epicenter, to), 2) + DepthKm * DepthKm) / SWaveKmPerSecond);
+
+    /// <summary>
+    /// 揺れを感じる可能性がある距離か。遠すぎる地震に到達時間を出さないための大まかな線引きで、震度の予想ではない。
+    /// M4 で約90km、M5 で約220km、M6 で約590km。
+    /// </summary>
+    public static bool MayBeFelt(double? magnitude, double distanceKm) =>
+        magnitude is { } m && distanceKm <= Math.Pow(10, 0.42 * m + 0.25);
 
     /// <summary>地震発生から指定時間後に、波が地表で届いている範囲の半径。まだ地表に届いていなければ null。</summary>
     public double? SWaveRadiusKm(TimeSpan sinceOrigin) => Radius(SWaveKmPerSecond * sinceOrigin.TotalSeconds);

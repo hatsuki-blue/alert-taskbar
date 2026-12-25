@@ -51,6 +51,14 @@ internal static class Samples
             areas = areas.Select(a => new { pref = a.Pref, name = a.Name, scaleFrom = a.From, scaleTo = a.To, kindCode = a.Kind, arrivalTime = a.Arrival }),
         });
 
+    /// <summary>Wolfx の見本の電文を、発表の1秒後に受信したものとして読み込む。</summary>
+    public static EewReport Wolfx(string name)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", "wolfx", name + ".json")));
+        var issuedAt = WolfxParser.ParseEew(document.RootElement, null)!.IssuedAt!.Value;
+        return WolfxParser.ParseEew(document.RootElement, issuedAt.AddSeconds(1))!;
+    }
+
     public static QuakeReport Quake(string json) => Assert.IsType<QuakeReport>(MessageParser.Parse(json));
     public static EewReport Eew(string json) => Assert.IsType<EewReport>(MessageParser.Parse(json));
 }

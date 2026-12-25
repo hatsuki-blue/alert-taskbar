@@ -3,21 +3,25 @@ using AlertTaskbar.Core;
 namespace AlertTaskbar;
 
 /// <summary>
-/// 「訓練表示」で流す一連の情報。実際と同じ順番で、緊急地震速報の第1報〜第5報、
+/// 「訓練表示」で流す一連の情報。実際と同じ順番で、緊急地震速報の予報から警報に変わる第1報〜第6報、
 /// 震度速報 (区域ごとの震度)、各地の震度と続く。
 /// </summary>
 internal static class DrillScenario
 {
     public static readonly TimeSpan ClearAfter = TimeSpan.FromSeconds(50);
 
-    /// <summary>報を重ねるごとに推定が変わる様子。Seconds は訓練開始からの時間、Arrival は到達予想 (同)。</summary>
-    private static readonly (double Seconds, int From, int To, double Magnitude, int Depth, double DistanceKm, double Arrival)[] EewSteps =
+    /// <summary>
+    /// 予報で始まり、報を重ねるうちに推定が強まって警報に変わる様子。
+    /// Seconds は訓練開始からの時間、From と To は現在地の予想震度 (0 なら予想なし)、Arrival は到達予想 (訓練開始から)。
+    /// </summary>
+    private static readonly (double Seconds, bool IsWarning, int From, int To, double Magnitude, int Depth, double DistanceKm, double Arrival)[] EewSteps =
     [
-        (0, 45, 45, 6.1, 10, 88, 21),
-        (2, 45, 50, 6.4, 20, 92, 21),
-        (5, 50, 50, 6.7, 30, 95, 20),
-        (9, 50, 55, 6.8, 30, 95, 20),
-        (14, 50, 55, 6.9, 30, 96, 20),
+        (0, false, 0, 0, 5.2, 10, 92, 0),
+        (2, false, 30, 40, 5.8, 20, 93, 21),
+        (4.5, true, 45, 45, 6.3, 30, 95, 20),
+        (7, true, 45, 50, 6.6, 30, 95, 20),
+        (10, true, 50, 55, 6.8, 30, 95, 20),
+        (14, true, 50, 55, 6.9, 30, 96, 20),
     ];
 
     public static IReadOnlyList<(TimeSpan After, Func<FeedMessage> Create)> Create(Municipality home)
@@ -25,7 +29,7 @@ internal static class DrillScenario
         var jst = TimeSpan.FromHours(9);
         var eventId = $"DRILL-{Guid.NewGuid():N}";
         var start = DateTimeOffset.UtcNow.ToOffset(jst);
-        var origin = start.AddSeconds(-8);
+        var origin = start.AddSeconds(-6);
 
         // 地図で波が近づく様子が分かるよう、現在地から少し離れた場所を震源にする
         Hypocenter Source(double magnitude, int depth, double distanceKm)
@@ -44,9 +48,17 @@ internal static class DrillScenario
             steps.Add((TimeSpan.FromSeconds(step.Seconds), () =>
             {
                 var now = DateTimeOffset.UtcNow.ToOffset(jst);
-                var area = new EewArea(home.Pref, home.Area, step.From, step.To, "10", start.AddSeconds(step.Arrival));
+                EewArea[] areas = step.To > 0
+                    ? [new EewArea(home.Pref, home.Area, step.From, step.To, EewArrival.Expected, start.AddSeconds(step.Arrival))]
+                    : [];
                 return new EewReport($"{eventId}-{serial}", now, eventId, serial, now, false, false, origin,
-                    Source(step.Magnitude, step.Depth, step.DistanceKm), [area]);
+                    Source(step.Magnitude, step.Depth, step.DistanceKm), areas)
+                {
+                    Source = FeedSource.Wolfx,
+                    IsWarning = step.IsWarning,
+                    IsFinal = serial == EewSteps.Length,
+                    ForecastMaxScale = Math.Max(30, step.To),
+                };
             }));
         }
         // 実際には地震の1分半ほど後に発表されるが、訓練では待たずに続ける

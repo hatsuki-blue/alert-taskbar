@@ -47,6 +47,7 @@ internal sealed record AppSettings
     public double? Longitude { get; init; }
     public int NotifyScale { get; init; } = 30;
     public bool NotifyAllEew { get; init; }
+    public bool NotifyForecast { get; init; }
     public bool PlaySound { get; init; } = true;
     public bool ShowEewPopup { get; init; } = true;
     public bool ShowQuakePopup { get; init; } = true;

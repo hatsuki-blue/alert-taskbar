@@ -11,6 +11,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Wolfx Project が公開している開発・テスト用の過去の電文 (https://wolfx.jp/docs/open-api) -->
+    <None Include="Data/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/AlertTaskbar.Core/AlertTaskbar.Core.csproj" />
   </ItemGroup>
 </Project>

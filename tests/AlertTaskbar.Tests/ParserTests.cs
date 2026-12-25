@@ -32,8 +32,19 @@ public class ParserTests
         Assert.Equal("5弱～5強程度", e.Areas[0].ScaleText);
         Assert.Equal("5強程度以上", e.Areas[1].ScaleText);
         Assert.Equal(50, e.Areas[1].PeakScale);
-        Assert.True(e.Areas[1].HasArrived);
+        Assert.Equal(EewArrival.Arrived, e.Areas[1].Arrival);
         Assert.Null(e.Areas[1].ArrivalTime);
+    }
+
+    [Fact]
+    public void AssumedHypocenterIsNotShownAsRealValues()
+    {
+        var json = Samples.EewJson("x", "E", 1, areas: ("千葉", "千葉県北西部", 45, 99, "19", null)).Replace("\"condition\":\"\"", "\"condition\":\"\\u4EEE\\u5B9A\\u9707\\u6E90\\u8981\\u7D20\"");
+        var e = Samples.Eew(json);
+        Assert.True(e.IsAssumed);
+        Assert.Null(e.Hypocenter.Location);
+        Assert.Null(e.Hypocenter.Magnitude);
+        Assert.Equal(EewArrival.NoEstimate, e.Areas[0].Arrival);
     }
 
     [Theory]

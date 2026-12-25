@@ -9,7 +9,6 @@ internal sealed class AlertPopup : Form
     private const int MapTop = 202, MapHeight = 236, FooterHeight = 30;
     private static readonly Size LogicalSize = new(440, MapTop + MapHeight + FooterHeight);
     private static readonly TimeSpan QuakeDisplayTime = TimeSpan.FromSeconds(40);
-    private static readonly TimeSpan CancelDisplayTime = TimeSpan.FromSeconds(20);
 
     private readonly QuakeMonitor _monitor;
     private readonly TimeProvider _time;
@@ -65,16 +64,20 @@ internal sealed class AlertPopup : Form
         using var bitmap = new Bitmap(LogicalSize.Width, LogicalSize.Height);
         using var g = Graphics.FromImage(bitmap);
         var now = DateTimeOffset.UtcNow;
-        var area = new EewArea(home.Pref, home.Area, 45, 50, "10", now.AddSeconds(20));
+        var area = new EewArea(home.Pref, home.Area, 45, 50, EewArrival.Expected, now.AddSeconds(20));
         var report = new EewReport("", now, "", 1, now, false, false, now.AddSeconds(-10),
             new Hypocenter(" ", home.Lat, home.Lon, 10, 5), [area]);
         DrawEew(g, new EewStatus(report, area, IsDrill: true, _time.GetTimestamp()));
     }
 
-    public void ShowEew(EewStatus status)
+    /// <param name="isFirst">初めての通知か、予報から警報に変わったとき。閉じられていても必ず出す。</param>
+    public void ShowEew(EewStatus status, bool isFirst)
     {
         var eventId = status.Report.EventId;
-        if (_dismissed is { } d && d.EventId == eventId && !status.Report.IsCancelled && PeakScale(status) <= d.Scale) return;
+        // 別の地震の、より優先すべき速報を表示している間は割り込ませない
+        if (_eew is { } shown && shown.Report.EventId != eventId && _monitor.IsEewActive(shown.Report.EventId) &&
+            _monitor.ActiveEew?.Report.EventId != eventId) return;
+        if (!isFirst && !status.Report.IsCancelled && _dismissed is { } d && d.EventId == eventId && status.PeakScale <= d.Scale) return;
         _dismissed = null;
         if (_eew?.Report.EventId != eventId) _quake = null;
         _eew = status;
@@ -82,18 +85,17 @@ internal sealed class AlertPopup : Form
         Present();
     }
 
-    public static int PeakScale(EewStatus status) => status.Local?.PeakScale ?? status.MaxScale;
-
     private void OnUserDismiss()
     {
-        if (_eew is { } eew) _dismissed = (eew.Report.EventId, PeakScale(eew));
+        if (_eew is { } eew) _dismissed = (eew.Report.EventId, eew.PeakScale);
         Dismiss();
     }
 
     /// <summary>一覧で選んだ地震を、一覧の左隣に表示する。警報の表示中は警報を優先する。</summary>
     public void ShowDetail(QuakeRecord record, Rectangle list)
     {
-        if (_eew is not null) return;
+        if (_eew is { Report.IsCancelled: false }) return;
+        _eew = null;
         _quake = record;
         _detailBeside = list;
         Present();
@@ -114,8 +116,8 @@ internal sealed class AlertPopup : Form
     {
         _quake = record;
         _detailBeside = null;
-        // 揺れが続いている間は緊急地震速報の表示を優先し、終わってから地震情報に切り替える
-        if (_eew is null || HasArrivedLocally(_eew)) _eew = null;
+        // 緊急地震速報が有効な間はそちらを優先し、終わってから地震情報に切り替える
+        if (_eew is { } eew && (eew.Report.IsCancelled || !_monitor.IsEewActive(eew.Report.EventId))) _eew = null;
         Present();
     }
 
@@ -131,9 +133,6 @@ internal sealed class AlertPopup : Form
         _timer.Stop();
         Hide();
     }
-
-    private bool HasArrivedLocally(EewStatus eew) =>
-        eew.Report.IsCancelled || eew.TimeToArrival(_time) is not { } left || left <= TimeSpan.Zero;
 
     private void Present()
     {
@@ -163,9 +162,7 @@ internal sealed class AlertPopup : Form
     {
         if (_eew is { } eew)
         {
-            var expired = _monitor.ActiveEew?.Report.EventId != eew.Report.EventId ||
-                          (eew.Report.IsCancelled && _time.GetElapsedTime(_shownAt) > CancelDisplayTime);
-            if (!expired)
+            if (_monitor.IsEewActive(eew.Report.EventId))
             {
                 Invalidate();
                 return;
@@ -203,38 +200,32 @@ internal sealed class AlertPopup : Form
             return;
         }
 
-        DrawHeader(g, Palette.Eew, Color.White, $"{drill}緊急地震速報（警報）", report.Serial > 0 ? $"第{report.Serial}報" : "");
+        DrawHeader(g, EewText.HeaderColor(eew), Color.White, EewText.Title(eew), report.SerialText);
         var hypocenter = report.Hypocenter;
-        var source = hypocenter.Name.Length > 0
-            ? $"震源 {hypocenter.Name}　{hypocenter.MagnitudeText}　{hypocenter.DepthText}"
-            : "震源 調査中";
+        var source = report.IsAssumed || hypocenter.Name.Length == 0
+            ? $"震源 {report.SourceText}"
+            : $"震源 {hypocenter.Name}　{hypocenter.MagnitudeText}　{hypocenter.DepthText}{DistanceText(hypocenter)}";
+        var arrival = eew.ArrivalAt(_monitor.Home, _time);
 
-        string? homeNote = null;
+        Palette.DrawBadge(g, new RectangleF(20, 60, 86, 72), eew.PeakScale);
         if (eew.Local is { } local)
         {
-            homeNote = eew.TimeToArrival(_time) switch
-            {
-                { TotalSeconds: > 0 } left => $"あと約{Math.Ceiling(left.TotalSeconds)}秒",
-                null when !local.HasArrived => null,
-                _ => "到達",
-            };
-            Palette.DrawBadge(g, new RectangleF(20, 60, 86, 72), local.PeakScale);
             DrawText(g, $"{_monitor.Home?.Name}（{local.Name}）", 13, FontStyle.Regular, Palette.SubText, 122, 56, 306, 20);
             DrawText(g, $"予想震度 {local.ScaleText}", 20, FontStyle.Bold, Palette.Text, 122, 76, 306, 30);
-            DrawText(g, ArrivalText(eew, local), 18, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
+            DrawText(g, EewText.Sentence(arrival), 18, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
             DrawText(g, "頭を守り、丈夫な机の下など安全な場所へ", 14, FontStyle.Bold, Palette.Text, 20, 144, 400, 24);
         }
         else
         {
-            Palette.DrawBadge(g, new RectangleF(20, 60, 86, 72), eew.MaxScale);
-            var prefs = string.Join("・", report.Areas.Select(a => a.Pref).Distinct());
-            DrawText(g, "強い揺れが予想される地域", 13, FontStyle.Regular, Palette.SubText, 122, 58, 306, 20);
-            DrawText(g, prefs.Length > 0 ? prefs : "発表待ち", 17, FontStyle.Bold, Palette.Text, 122, 80, 306, 54, wrap: true);
-            DrawText(g, "登録した現在地は対象に入っていません", 14, FontStyle.Regular, Palette.Text, 20, 144, 400, 24);
+            var prefs = string.Join("・", report.Areas.Select(a => _monitor.Catalog.FindArea(a.Name)?.Pref ?? a.Pref).Where(p => p.Length > 0).Distinct());
+            DrawText(g, "予想される最大震度", 13, FontStyle.Regular, Palette.SubText, 122, 56, 306, 20);
+            DrawText(g, $"震度{Intensity.Label(eew.MaxScale)}" + (prefs.Length > 0 ? $"（{prefs}）" : ""), 18, FontStyle.Bold, Palette.Text, 122, 76, 306, 30);
+            DrawText(g, EewText.Sentence(arrival), 16, FontStyle.Bold, Palette.Warning, 122, 106, 306, 28);
+            DrawText(g, EewText.NoLocalForecast(report), 14, FontStyle.Regular, Palette.Text, 20, 144, 400, 24);
         }
-        DrawText(g, source + DistanceText(hypocenter), 13.5f, FontStyle.Regular, Palette.Text, 20, 172, 408, 22);
+        DrawText(g, source, 13.5f, FontStyle.Regular, Palette.Text, 20, 172, 408, 22);
         DrawMap(g, new MapScene(eew.AreaIntensities(_monitor.Catalog), hypocenter.Location, _monitor.Home,
-            WaveModel.Create(report, eew.Local, _monitor.Home), eew.TimeSinceOrigin(_time), homeNote));
+            WaveModel.Create(report, eew.Local, _monitor.Home), eew.TimeSinceOrigin(_time), EewText.HomeNote(arrival)));
         DrawFooter(g, eew.IsDrill);
     }
 
@@ -249,17 +240,6 @@ internal sealed class AlertPopup : Form
         _map.Draw(g, new Rectangle(0, top, ClientSize.Width, (int)((MapTop + MapHeight) * _scale) - top), _scale, scene);
     }
 
-    private string ArrivalText(EewStatus eew, EewArea local)
-    {
-        if (local.HasArrived) return "すでに揺れが到達していると予想";
-        return eew.TimeToArrival(_time) switch
-        {
-            null => "すぐに強い揺れが来るおそれ",
-            { TotalSeconds: > 0 } left => $"揺れの到達まで 約{Math.Ceiling(left.TotalSeconds)}秒",
-            _ => "予想到達時刻を過ぎました",
-        };
-    }
-
     private void DrawQuake(Graphics g, QuakeRecord quake)
     {
         var local = quake.LocalIntensityAt(_monitor.Home, _monitor.Catalog);
@@ -270,7 +250,9 @@ internal sealed class AlertPopup : Form
         DrawText(g, "登録した現在地の震度", 13, FontStyle.Regular, Palette.SubText, 122, 60, 306, 20);
         DrawText(g, quake.LocalText(_monitor.Home, _monitor.Catalog), 19, FontStyle.Bold, Palette.Text, 122, 82, 306, 50, wrap: true);
 
-        DrawText(g, $"震源 {quake.PlaceText}　{quake.Hypocenter.MagnitudeText}　{quake.Hypocenter.DepthText}" + DistanceText(quake.Hypocenter),
+        DrawText(g, quake.Hypocenter.Name.Length == 0
+                ? "震源 調査中"
+                : $"震源 {quake.PlaceText}　{quake.Hypocenter.MagnitudeText}　{quake.Hypocenter.DepthText}{DistanceText(quake.Hypocenter)}",
             13.5f, FontStyle.Regular, Palette.Text, 20, 144, 408, 22);
         DrawText(g, quake.MaxScaleText, 13.5f, FontStyle.Regular, Palette.Text, 20, 170, 130, 22);
         DrawText(g, quake.TsunamiText, 13.5f, quake.HasTsunamiWarning ? FontStyle.Bold : FontStyle.Regular,
@@ -291,8 +273,8 @@ internal sealed class AlertPopup : Form
     {
         using var brush = new SolidBrush(Palette.SurfaceAlt);
         g.FillRectangle(brush, 0, MapTop + MapHeight, LogicalSize.Width, FooterHeight);
-        DrawText(g, isDrill ? "訓練です。実際の地震ではありません。" : "情報源: 気象庁（P2P地震情報 経由）", 11.5f, FontStyle.Regular, Palette.SubText, 16, MapTop + MapHeight + 4, 280, 22);
-        DrawText(g, "クリックで閉じる", 11.5f, FontStyle.Regular, Palette.SubText, 300, MapTop + MapHeight + 4, 124, 22, StringAlignment.Far);
+        DrawText(g, isDrill ? "訓練です。実際の地震ではありません。" : EewText.Credit, 11.5f, FontStyle.Regular, Palette.SubText, 16, MapTop + MapHeight + 4, 304, 22);
+        DrawText(g, "クリックで閉じる", 11.5f, FontStyle.Regular, Palette.SubText, 324, MapTop + MapHeight + 4, 104, 22, StringAlignment.Far);
     }
 
     private static void DrawText(Graphics g, string text, float size, FontStyle style, Color color,

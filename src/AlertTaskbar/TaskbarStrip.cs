@@ -214,7 +214,6 @@ internal sealed class TaskbarStrip : Form
         // アルファ0の部分はクリックが素通りするので、ごく薄く塗っておく
         var back = _content.Alert ?? Color.FromArgb(_hovered ? 28 : 1, isDarkBack ? Color.White : Color.Black);
 
-        var inset = Math.Min(3 * scale, size.Height * 0.05f);
         // 限られた高さを使い切るため、上下の余白は最小限にする
         var body = new RectangleF(0, scale, size.Width - 1, size.Height - 2 * scale);
         using (var path = Palette.RoundedRectangle(body, 5 * scale))

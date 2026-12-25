@@ -94,7 +94,7 @@ internal sealed class QuakeListForm : Form
         g.DrawString(_monitor.Home is { } home ? $"現在地: {home.FullName}" : "現在地: 未登録", small, sub,
             new RectangleF(150, 0, LogicalWidth - 162, HeaderHeight), right);
         var footer = ClientSize.Height / scale - FooterHeight;
-        g.DrawString("行をクリックすると地図を表示　情報源: 気象庁（P2P地震情報 経由）", small, sub,
+        g.DrawString("行をクリックで地図　" + EewText.Credit, small, sub,
             new RectangleF(12, footer, LogicalWidth - 24, FooterHeight), middle);
         if (_list.Items.Count == 0)
             g.DrawString("まだ地震情報を受信していません", small, sub, new RectangleF(12, HeaderHeight, LogicalWidth - 24, RowHeight), middle);
@@ -132,7 +132,7 @@ internal sealed class QuakeListForm : Form
 
         var drill = quake.IsDrill ? "【訓練】" : "";
         g.DrawString($"{drill}{quake.OccurredAt:M/d HH:mm}　{quake.PlaceText}", bold, text, Area(62, 5, textWidth, 19), format);
-        g.DrawString($"{quake.MaxScaleText}　{quake.Hypocenter.MagnitudeText}　{quake.Hypocenter.DepthText}", normal, text,
+        g.DrawString(quake.MaxScaleText + (quake.Hypocenter.Name.Length > 0 ? $"　{quake.Hypocenter.MagnitudeText}　{quake.Hypocenter.DepthText}" : ""), normal, text,
             Area(62, 23, textWidth, 17), format);
         var localText = quake.LocalText(_monitor.Home, _monitor.Catalog);
         g.DrawString(quake.TsunamiText.Length > 0 ? $"{localText}　/　{quake.TsunamiText}" : localText, normal,

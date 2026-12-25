@@ -34,6 +34,22 @@ public static class Intensity
         _ => "－",
     };
 
+    /// <summary>「5弱」「6強」「不明」などの表記を震度コードにする。</summary>
+    public static int Parse(string label) => label.Normalize(System.Text.NormalizationForm.FormKC).Trim() switch
+    {
+        "0" => 0,
+        "1" => 10,
+        "2" => 20,
+        "3" => 30,
+        "4" => 40,
+        "5弱" or "5-" => 45,
+        "5強" or "5+" => 50,
+        "6弱" or "6-" => 55,
+        "6強" or "6+" => 60,
+        "7" => 70,
+        _ => Unknown,
+    };
+
     public static string RangeLabel(int from, int to)
     {
         if (!IsKnown(from)) return IsKnown(to) ? $"最大{Label(to)}" : "不明";

@@ -27,6 +27,7 @@ internal sealed class FakeServer : IAsyncDisposable
     public string History { get; }
     public ConcurrentQueue<string> Requests { get; } = [];
     public int Connections { get; private set; }
+    public bool RejectSockets { get; set; }
     public Uri SocketUri => new($"ws://127.0.0.1:{Port}/v2/ws");
     public Uri ApiUri => new($"http://127.0.0.1:{Port}/v2/");
 
@@ -50,7 +51,12 @@ internal sealed class FakeServer : IAsyncDisposable
             {
                 return;
             }
-            if (context.Request.IsWebSocketRequest)
+            if (context.Request.IsWebSocketRequest && RejectSockets)
+            {
+                context.Response.StatusCode = 429;
+                context.Response.Close();
+            }
+            else if (context.Request.IsWebSocketRequest)
             {
                 var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
                 _sockets[socket] = 0;
@@ -80,18 +86,27 @@ internal sealed class FakeServer : IAsyncDisposable
         }
     }
 
-    public void DropAll()
+    /// <summary>サーバー側から接続を閉じる。</summary>
+    public async Task DropAllAsync()
     {
         foreach (var socket in _sockets.Keys)
         {
             _sockets.TryRemove(socket, out _);
-            socket.Abort();
+            try
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", default);
+            }
+            catch (Exception e) when (e is WebSocketException or IOException or ObjectDisposedException or InvalidOperationException)
+            {
+                // すでに切れていた
+            }
+            socket.Dispose();
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        DropAll();
+        await DropAllAsync();
         _listener.Close();
         await _loop;
     }
@@ -103,10 +118,13 @@ public class ClientTests
     private readonly ConcurrentQueue<string> _history = [];
     private readonly ConcurrentQueue<FeedState> _states = [];
 
-    private async Task WithClientAsync(FakeServer server, TimeSpan lifetime, Func<Task> body)
+    private Task WithClientAsync(FakeServer server, TimeSpan lifetime, Func<Task> body) =>
+        WithClientAsync(new P2pQuakeClient(server.SocketUri, server.ApiUri) { ConnectionLifetime = lifetime }, body);
+
+    private async Task WithClientAsync(FeedClient client, Func<Task> body)
     {
         using var stop = new CancellationTokenSource();
-        using var client = new P2pQuakeClient(server.SocketUri, server.ApiUri) { ConnectionLifetime = lifetime };
+        using var _ = client;
         client.MessageReceived += m => _live.Enqueue(m.Id);
         client.HistoryReceived += (messages, _) => { foreach (var m in messages) _history.Enqueue(m.Id); };
         client.StateChanged += _states.Enqueue;
@@ -181,6 +199,63 @@ public class ClientTests
             await UntilAsync(() => _live.Contains(sent[^1]));
             Assert.Empty(sent.Except(_live));
             Assert.DoesNotContain(FeedState.Disconnected, _states); // 切り替えは切断として扱わない
+        });
+    }
+
+    private static string WolfxJson(int serial, DateTimeOffset issued, string eventId = "E") => $$"""
+        {"type":"jma_eew","EventID":"{{eventId}}","Serial":{{serial}},"AnnouncedTime":"{{issued.ToOffset(TimeSpan.FromHours(9)):yyyy/MM/dd HH:mm:ss}}","Hypocenter":"千葉県東方沖","MaxIntensity":"3","WarnArea":[]}
+        """;
+
+    [Fact]
+    public async Task WolfxUsesServerClockAndIgnoresReplayedReports()
+    {
+        // サーバーの時計がこのPCより1時間進んでいても、サーバー基準で新しい速報かどうかを判断する
+        var serverNow = DateTimeOffset.UtcNow.AddHours(1);
+        await using var server = new FakeServer(history: WolfxJson(9, serverNow.AddDays(-1), "yesterday"));
+        var received = new ConcurrentQueue<EewReport>();
+        var client = new WolfxClient(server.SocketUri, new Uri(server.ApiUri, "latest"), TimeProvider.System);
+        client.MessageReceived += m => received.Enqueue((EewReport)m);
+        await WithClientAsync(client, async () =>
+        {
+            await UntilAsync(() => _history.Contains("wolfx-yesterday-9"));
+            await server.SendAsync($$"""{"type":"heartbeat","timestamp":{{serverNow.ToUnixTimeMilliseconds()}}}""");
+            await server.SendAsync(WolfxJson(1, serverNow.AddMinutes(-10), "old"));
+            await server.SendAsync("""{"type":"jma_eew","EventID":5,"AnnouncedTime":"broken"}""");
+            await server.SendAsync(WolfxJson(2, serverNow));
+            await UntilAsync(() => _live.Contains("wolfx-E-2"));
+            Assert.Equal(["wolfx-E-2"], _live);
+            Assert.InRange((received.Single().ReceivedAt!.Value - serverNow).TotalSeconds, -0.1, 5);
+        });
+    }
+
+    [Fact]
+    public async Task BacksOffWhenServerKeepsClosingConnections()
+    {
+        await using var server = new FakeServer();
+        await WithClientAsync(server, TimeSpan.FromMinutes(1), async () =>
+        {
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < until)
+            {
+                await server.DropAllAsync();
+                await Task.Delay(20);
+            }
+            Assert.InRange(server.Connections, 2, 3); // 1秒、2秒、4秒…と間隔が延びる
+        });
+    }
+
+    [Fact]
+    public async Task KeepsCurrentConnectionWhenRotationFails()
+    {
+        await using var server = new FakeServer();
+        await WithClientAsync(server, TimeSpan.FromMilliseconds(200), async () =>
+        {
+            await UntilAsync(() => server.Connections > 0);
+            server.RejectSockets = true; // 接続数の上限などで、新しい接続が断られる
+            await Task.Delay(700);
+            await server.SendAsync(Samples.QuakeJson("still", "ScalePrompt"));
+            await UntilAsync(() => _live.Contains("still"));
+            Assert.DoesNotContain(FeedState.Disconnected, _states);
         });
     }
 }
