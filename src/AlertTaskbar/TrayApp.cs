@@ -16,7 +16,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Uri _socketUri, _apiUri;
     private readonly TimeProvider _time = TimeProvider.System;
     private readonly QuakeMonitor _monitor;
-    private readonly TaskbarStrip _strip = new();
+    private readonly TaskbarStrip _strip = new(AreaCatalog.Default);
     private readonly AlertPopup _popup;
     private readonly QuakeListForm _list;
     private readonly NotifyIcon _tray;
@@ -79,7 +79,7 @@ internal sealed class TrayApp : ApplicationContext
         _monitor.Home = _monitor.Catalog.Find(_settings.Pref, _settings.Municipality);
         _monitor.NotifyScale = _settings.NotifyScale;
         _monitor.NotifyAllEew = _settings.NotifyAllEew;
-        _strip.Configure(_settings.Placement);
+        _strip.Configure(_settings.Placement, _settings.ShowStripMap);
         OnMonitorChanged();
     }
 
@@ -171,7 +171,7 @@ internal sealed class TrayApp : ApplicationContext
         if (_monitor.Home is not { } home)
             return new StripContent(Intensity.Unknown, "現在地を登録してください", "ここをクリックして設定", IsWarning: true);
         if (_monitor.Records is not [var latest, ..])
-            return new StripContent(Intensity.Unknown, home.Name, _offlineSince is null ? "地震情報を待っています" : "接続中…");
+            return new StripContent(Intensity.Unknown, home.Name, _offlineSince is null ? "地震情報を待っています" : "接続中…", Map: HomeMap);
 
         var local = latest.LocalIntensityAt(home, _monitor.Catalog);
         var today = _time.GetUtcNow().ToOffset(latest.OccurredAt.Offset).Date;
@@ -182,8 +182,14 @@ internal sealed class TrayApp : ApplicationContext
             (latest.IsDrill ? "【訓練】" : "") + latest.LocalText(home, _monitor.Catalog),
             $"{when} {latest.PlaceText} {latest.Hypocenter.MagnitudeText} " +
             (tsunami ? latest.TsunamiText : latest.IsForeign ? "海外" : "最大" + Intensity.Label(latest.MaxScale)),
-            IsWarning: tsunami);
+            IsWarning: tsunami,
+            Side: latest.Hypocenter.Location is { } source ? ("震源まで", $"{Geo.DistanceKm(source, home.Location):#,0}km") : null,
+            Map: new MapScene(latest.AreaIntensities(_monitor.Catalog), latest.Hypocenter.Location, home));
     }
+
+    /// <summary>表示する地震がないときの、現在地だけの地図。</summary>
+    private MapScene HomeMap => new(NoAreas, null, _monitor.Home);
+    private static readonly IReadOnlyDictionary<AreaShape, int> NoAreas = new Dictionary<AreaShape, int>();
 
     private StripContent ComposeEew(EewStatus eew)
     {
@@ -191,12 +197,23 @@ internal sealed class TrayApp : ApplicationContext
         var hypocenter = eew.Report.Hypocenter;
         var source = hypocenter.Name.Length > 0 ? $"{hypocenter.Name} {hypocenter.MagnitudeText}" : "震源調査中";
         if (eew.Report.IsCancelled)
-            return new StripContent(Intensity.Unknown, $"{drill}緊急地震速報は取り消されました", source);
-        if (eew.Local is not { } local)
-            return new StripContent(eew.MaxScale, $"{drill}緊急地震速報（現在地は対象外）", source, IsWarning: true);
+            return new StripContent(Intensity.Unknown, $"{drill}緊急地震速報は取り消されました", source, Map: HomeMap);
 
-        var arrival = eew.TimeToArrival(_time) is { TotalSeconds: > 0 } left ? $"あと約{Math.Ceiling(left.TotalSeconds)}秒 " : "";
-        return new StripContent(local.PeakScale, $"{drill}緊急地震速報 震度{local.ScaleText}", arrival + source, Palette.Eew);
+        var map = new MapScene(eew.AreaIntensities(_monitor.Catalog), hypocenter.Location, _monitor.Home,
+            WaveModel.Create(eew.Report, eew.Local, _monitor.Home), eew.TimeSinceOrigin(_time));
+        if (eew.Local is not { } local)
+            return new StripContent(eew.MaxScale, $"{drill}緊急地震速報（現在地は対象外）", source, IsWarning: true,
+                Side: ("現在地は", "対象外"), Map: map);
+
+        var arrival = eew.TimeToArrival(_time) switch
+        {
+            { TotalSeconds: > 0 } left => $"あと{Math.Ceiling(left.TotalSeconds)}秒",
+            null when !local.HasArrived => "すぐ",
+            _ => "到達",
+        };
+        // 幅が狭い表示には到達時間の欄がないので、2行目に入れる
+        return new StripContent(local.PeakScale, $"{drill}緊急地震速報 震度{local.ScaleText}",
+            _strip.IsWide ? source : $"{arrival} {source}", Palette.Eew, Side: ("揺れの到達", arrival), Map: map);
     }
 
     private void UpdateTrayIcon()

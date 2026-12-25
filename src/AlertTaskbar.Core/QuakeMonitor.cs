@@ -81,6 +81,7 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
     }
 
     public event Action? Changed;
+    private bool _loadingHistory, _changedWhileLoading;
     /// <summary>第2引数は、同じ地震の初めての通知なら true。</summary>
     public event Action<EewStatus, bool>? EewAlert;
     public event Action<QuakeRecord, LocalIntensity>? QuakeAlert;
@@ -91,6 +92,8 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
     /// <summary>履歴APIで取得した情報。古いものは通知せず一覧にだけ加える。</summary>
     public void HandleHistory(IEnumerable<FeedMessage> messages, DateTimeOffset serverNow)
     {
+        // 1件ごとに画面を描き直すと起動時に待たされるので、変更の通知は最後に1回だけ出す
+        _loadingHistory = true;
         foreach (var message in messages.OrderBy(m => m.ReceivedAt ?? DateTimeOffset.MinValue))
         {
             switch (message)
@@ -103,6 +106,15 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
                     break;
             }
         }
+        _loadingHistory = false;
+        if (_changedWhileLoading) RaiseChanged();
+        _changedWhileLoading = false;
+    }
+
+    private void RaiseChanged()
+    {
+        if (_loadingHistory) _changedWhileLoading = true;
+        else Changed?.Invoke();
     }
 
     /// <summary>動作確認用の訓練情報。通知条件や現在の一覧に関係なく表示する。</summary>
@@ -116,7 +128,7 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
     {
         if (_eew is { IsDrill: true }) _eew = null;
         _records.RemoveAll(r => r.IsDrill);
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     private void Handle(FeedMessage message, bool notify)
@@ -147,7 +159,7 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
         _eewFollowedByReport = false;
         if (notify && (report.IsCancelled ? wasAlerted : isDrill || ShouldAlert(local)))
             EewAlert?.Invoke(_eew, !wasAlerted);
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     private bool ShouldAlert(EewArea? local) => local is not null || NotifyAllEew;
@@ -185,6 +197,6 @@ public sealed class QuakeMonitor(AreaCatalog catalog, TimeProvider time)
             record.NotifiedScale = local.Scale;
             if (notify) QuakeAlert?.Invoke(record, local);
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 }

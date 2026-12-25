@@ -11,7 +11,8 @@ internal sealed record MapScene(
     WaveModel? Wave = null, TimeSpan? SinceOrigin = null, string? HomeNote = null);
 
 /// <summary>震源・現在地・震度・波の広がりを描く地図。動かない部分は画像に描いておき、毎回使い回す。</summary>
-internal sealed class MapView(AreaCatalog catalog) : IDisposable
+/// <param name="compact">タスクバー用の小さな地図。文字を省き、震源と現在地の位置関係が分かるように拡大する。</param>
+internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisposable
 {
     /// <summary>これより遠い地震では、現在地まで入れると地図が小さくなりすぎるので省く。</summary>
     private const double MaxHomeDistanceKm = 700;
@@ -32,21 +33,21 @@ internal sealed class MapView(AreaCatalog catalog) : IDisposable
 
         var state = g.Save();
         g.ResetTransform();
+        g.SetClip(bounds, CombineMode.Intersect);
         g.DrawImageUnscaled(_base!, bounds.Location);
-        g.SetClip(bounds);
         g.TranslateTransform(bounds.X, bounds.Y);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
         if (scene is { Wave: { } wave, SinceOrigin: { } elapsed })
         {
-            DrawWave(g, wave.Epicenter, wave.PWaveRadiusKm(elapsed), PWave, 1.6f * scale, fillAlpha: 0);
-            DrawWave(g, wave.Epicenter, wave.SWaveRadiusKm(elapsed), SWave, 2.6f * scale, fillAlpha: 46);
+            DrawWave(g, wave.Epicenter, wave.PWaveRadiusKm(elapsed), PWave, (compact ? 1.1f : 1.6f) * scale, fillAlpha: 0);
+            DrawWave(g, wave.Epicenter, wave.SWaveRadiusKm(elapsed), SWave, (compact ? 1.8f : 2.6f) * scale, fillAlpha: compact ? 70 : 46);
         }
-        if (epicenter is { } source) DrawEpicenter(g, Point(source), scale);
+        if (epicenter is { } source) DrawEpicenter(g, Point(source), compact ? scale * 0.55f : scale);
         if (scene.Home is { } home)
             DrawHome(g, Point(home.Location), epicenter is { } from ? Point(from) : null, scale, bounds.Size, home.Name, scene.HomeNote);
-        DrawLegend(g, bounds.Size, scale, scene.Wave is not null, epicenter is not null, scene.Epicenter is not null);
+        if (!compact) DrawLegend(g, bounds.Size, scale, scene.Wave is not null, epicenter is not null, scene.Epicenter is not null);
         g.Restore(state);
     }
 
@@ -65,7 +66,8 @@ internal sealed class MapView(AreaCatalog catalog) : IDisposable
         var key = (size, epicenter, scene.Home, hash.ToHashCode());
         if (_base is not null && _baseKey == key) return;
 
-        _projection = MapProjection.Fit(PointsToShow(scene, epicenter), size.Width, size.Height, 26 * scale);
+        _projection = MapProjection.Fit(PointsToShow(scene, epicenter), size.Width, size.Height,
+            (compact ? 9 : 26) * scale, compact ? 0.8 : 2.2);
         _base?.Dispose();
         _base = new Bitmap(size.Width, size.Height);
         _baseKey = key;
@@ -73,7 +75,7 @@ internal sealed class MapView(AreaCatalog catalog) : IDisposable
         using var g = Graphics.FromImage(_base);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Sea);
-        using var border = new Pen(Border, Math.Max(1, 0.8f * scale));
+        using var border = new Pen(compact ? Color.FromArgb(110, Border) : Border, Math.Max(1, 0.8f * scale));
         foreach (var area in catalog.Areas)
         {
             using var fill = new SolidBrush(scene.Areas.TryGetValue(area, out var intensity) ? Palette.ForScale(intensity).Back : Land);
@@ -98,10 +100,15 @@ internal sealed class MapView(AreaCatalog catalog) : IDisposable
         return maxX >= _projection!.West && minX <= _projection.East && maxY >= _projection.South && minY <= _projection.North;
     }
 
-    private static List<GeoPoint> PointsToShow(MapScene scene, GeoPoint? epicenter)
+    private List<GeoPoint> PointsToShow(MapScene scene, GeoPoint? epicenter)
     {
         var points = new List<GeoPoint>();
-        if (epicenter is { } source) points.Add(source);
+        if (epicenter is { } source)
+        {
+            points.Add(source);
+            // 小さな地図では、震源と現在地が離れて見えることを優先する
+            if (compact && scene.Home is { } near && Geo.DistanceKm(source, near.Location) < MaxHomeDistanceKm) return [source, near.Location];
+        }
         // 広い範囲で弱く揺れた地震では、強く揺れた区域だけに合わせて拡大する
         var strongest = scene.Areas.Values.DefaultIfEmpty(0).Max();
         foreach (var (area, intensity) in scene.Areas)
@@ -144,13 +151,14 @@ internal sealed class MapView(AreaCatalog catalog) : IDisposable
         }
     }
 
-    private static void DrawHome(Graphics g, PointF p, PointF? epicenter, float scale, Size size, string name, string? note)
+    private void DrawHome(Graphics g, PointF p, PointF? epicenter, float scale, Size size, string name, string? note)
     {
         // 地図の外なら出さない
         if (p.X < 0 || p.Y < 0 || p.X > size.Width || p.Y > size.Height) return;
-        var r = 6 * scale;
+        var r = (compact ? 3.6f : 6) * scale;
         using (var outer = new SolidBrush(Color.White)) g.FillEllipse(outer, p.X - r, p.Y - r, r * 2, r * 2);
         using (var inner = new SolidBrush(Color.FromArgb(0x1F, 0x7A, 0xE0))) g.FillEllipse(inner, p.X - r * 0.62f, p.Y - r * 0.62f, r * 1.24f, r * 1.24f);
+        if (compact) return;
 
         using var small = Palette.Font(12 * scale, FontStyle.Bold);
         using var large = Palette.Font(16 * scale, FontStyle.Bold);

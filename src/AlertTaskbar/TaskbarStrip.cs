@@ -1,11 +1,14 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using AlertTaskbar.Core;
 
 namespace AlertTaskbar;
 
 /// <param name="Alert">緊急地震速報の表示中は背景を塗る色。通常は null。</param>
-internal sealed record StripContent(int BadgeScale, string Line1, string Line2, Color? Alert = null, bool IsWarning = false);
+/// <param name="Side">地図の隣に大きく出す値と、その説明 (例: 揺れの到達 / あと12秒)。</param>
+internal sealed record StripContent(int BadgeScale, string Line1, string Line2, Color? Alert = null, bool IsWarning = false,
+    (string Caption, string Value)? Side = null, MapScene? Map = null);
 
 /// <summary>
 /// タスクバーの上に重ねて表示する小さな帯。Windows 11 ではタスクバーへの埋め込みが
@@ -13,9 +16,12 @@ internal sealed record StripContent(int BadgeScale, string Line1, string Line2, 
 /// </summary>
 internal sealed class TaskbarStrip : Form
 {
-    private const int LogicalWidth = 300;
+    /// <summary>96dpi 換算の幅。地図ありの幅は、文章・到達時間・地図の合計。</summary>
+    private const int CompactWidth = 300, WideWidth = 560, SideWidth = 92, MapWidth = 156;
     private const int ChecksBeforeHiding = 3;
 
+    private readonly MapView _map;
+    private bool _showMap;
     private readonly System.Windows.Forms.Timer _placementTimer = new() { Interval = 500 };
     private readonly NativeMethods.WinEventProc _foregroundChanged;
     private readonly nint _hook;
@@ -31,8 +37,9 @@ internal sealed class TaskbarStrip : Form
     private bool _isLight;
     private Rectangle _placed;
 
-    public TaskbarStrip()
+    public TaskbarStrip(AreaCatalog catalog)
     {
+        _map = new MapView(catalog, compact: true);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -71,9 +78,12 @@ internal sealed class TaskbarStrip : Form
         }
     }
 
-    public void Configure(StripPlacement placement)
+    /// <summary>地図と到達時間を表示しているか。タスクバーが狭いときは設定に関係なく省く。</summary>
+    public bool IsWide { get; private set; }
+
+    public void Configure(StripPlacement placement, bool showMap)
     {
-        _placement = placement;
+        (_placement, _showMap) = (placement, showMap);
         _placementTimer.Enabled = placement.Position != StripPosition.Hidden;
         UpdatePlacement();
     }
@@ -132,7 +142,8 @@ internal sealed class TaskbarStrip : Form
             right = trayRect.Left;
 
         var scale = DeviceDpi / 96f;
-        var width = (int)(LogicalWidth * scale);
+        IsWide = _showMap && WideWidth * scale <= bar.Width * 0.7f;
+        var width = (int)((IsWide ? WideWidth : CompactWidth) * scale);
         var margin = (int)(6 * scale);
         var x = _placement switch
         {
@@ -190,7 +201,19 @@ internal sealed class TaskbarStrip : Form
         Palette.DrawBadge(g, badge, _content.BadgeScale);
 
         var left = badge.Right + 7 * scale;
-        var width = size.Width - left - 4 * scale;
+        var right = size.Width - 4 * scale;
+        if (IsWide)
+        {
+            var map = Rectangle.Round(new RectangleF(right - MapWidth * scale, body.Top + 2 * scale, MapWidth * scale, body.Height - 4 * scale));
+            if (_content.Map is { } scene) DrawMap(g, map, scale, scene);
+            right = map.Left - 6 * scale;
+            if (_content.Side is { } side)
+            {
+                DrawSide(g, new RectangleF(right - SideWidth * scale, 0, SideWidth * scale, size.Height), scale, side, text, sub);
+                right -= (SideWidth + 4) * scale;
+            }
+        }
+        var width = right - left;
         var lineHeight = Math.Min(17 * scale, body.Height / 2);
         var top = size.Height / 2f - lineHeight;
         // 「小さいタスクバー」でも2行が重ならないよう、行の高さに合わせて文字を縮める
@@ -205,6 +228,30 @@ internal sealed class TaskbarStrip : Form
         };
         g.DrawString(_content.Line1, font1, brush1, new RectangleF(left, top, width, lineHeight), format);
         g.DrawString(_content.Line2, font2, brush2, new RectangleF(left, top + lineHeight, width, lineHeight), format);
+    }
+
+    private void DrawMap(Graphics g, Rectangle bounds, float scale, MapScene scene)
+    {
+        using var clip = Palette.RoundedRectangle(bounds, 4 * scale);
+        var state = g.Save();
+        g.SetClip(clip);
+        _map.Draw(g, bounds, scale, scene);
+        g.Restore(state);
+        using var frame = new Pen(Color.FromArgb(120, 0x9A, 0xA4, 0xB2), Math.Max(1, scale));
+        g.DrawPath(frame, clip);
+    }
+
+    private static void DrawSide(Graphics g, RectangleF bounds, float scale, (string Caption, string Value) side, Color text, Color sub)
+    {
+        var height = Math.Min(40 * scale, bounds.Height * 0.86f);
+        var top = bounds.Y + (bounds.Height - height) / 2;
+        using var caption = Palette.Font(height * 0.27f);
+        using var value = Palette.Font(height * 0.47f, FontStyle.Bold);
+        using var captionBrush = new SolidBrush(sub);
+        using var valueBrush = new SolidBrush(text);
+        using var format = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString(side.Caption, caption, captionBrush, new RectangleF(bounds.X, top, bounds.Width, height * 0.36f), format);
+        g.DrawString(side.Value, value, valueBrush, new RectangleF(bounds.X, top + height * 0.36f, bounds.Width, height * 0.64f), format);
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -287,6 +334,7 @@ internal sealed class TaskbarStrip : Form
         if (disposing)
         {
             _placementTimer.Dispose();
+            _map.Dispose();
             if (_hook != 0) NativeMethods.UnhookWinEvent(_hook);
         }
         base.Dispose(disposing);

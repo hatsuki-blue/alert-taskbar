@@ -35,6 +35,8 @@ internal sealed record AppSettings
     public int NotifyScale { get; init; } = 30;
     public bool NotifyAllEew { get; init; }
     public bool PlaySound { get; init; } = true;
+    /// <summary>タスクバー上の表示に、地図と到達時間を含める。</summary>
+    public bool ShowStripMap { get; init; } = true;
     public StripPosition StripPosition { get; init; }
     public bool StripFromRight { get; init; }
     public double StripDistance { get; init; }

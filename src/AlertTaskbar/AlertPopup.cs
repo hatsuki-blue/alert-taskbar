@@ -14,7 +14,7 @@ internal sealed class AlertPopup : Form
     private readonly QuakeMonitor _monitor;
     private readonly TimeProvider _time;
     private readonly MapView _map;
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 200 };
     private EewStatus? _eew;
     private QuakeRecord? _quake;
     private long _shownAt;

@@ -182,6 +182,20 @@ public class MonitorTests
     }
 
     [Fact]
+    public void HistoryRaisesChangedOnce()
+    {
+        var changes = 0;
+        _monitor.Changed += () => changes++;
+        var history = Enumerable.Range(0, 15).Select(i => Samples.Quake(Samples.QuakeJson("q" + i, "DetailScale", time: $"2026/12/25 03:{i:00}:00"))).ToArray();
+        _monitor.HandleHistory(history, Now);
+        Assert.Equal(1, changes);
+        _monitor.HandleHistory(history, Now); // 新しい情報がなければ通知しない
+        Assert.Equal(1, changes);
+        Live(Samples.QuakeJson("live", "DetailScale"));
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
     public void MissedEewIsAlertedAfterQuickReconnect()
     {
         _monitor.HandleHistory([Samples.Eew(Samples.EewJson("eew", "E", 1, areas: ChibaArea()))], new(2026, 12, 25, 5, 58, 40, TimeSpan.FromHours(9)));
