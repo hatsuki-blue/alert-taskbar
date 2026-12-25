@@ -1,4 +1,4 @@
-using System.Media;
+using System.Runtime.InteropServices;
 
 namespace AlertTaskbar;
 
@@ -13,24 +13,16 @@ internal static class AlertSound
         [.. Enumerable.Repeat<(double, double)[]>([(988, 0.12), (1319, 0.12), (988, 0.12), (1319, 0.22), (0, 0.18)], 4).SelectMany(x => x)]);
     private static readonly byte[] QuakeWave = CreateWave([(784, 0.14), (0, 0.03), (1047, 0.32)]);
 
-    private static SoundPlayer? _player;
-
     public static void PlayEew() => Play(EewWave);
     public static void PlayQuake() => Play(QuakeWave);
 
-    private static void Play(byte[] wave)
-    {
-        try
-        {
-            _player?.Dispose();
-            _player = new SoundPlayer(new MemoryStream(wave));
-            _player.Play();
-        }
-        catch (Exception e) when (e is InvalidOperationException or IOException or TimeoutException)
-        {
-            // 再生機器がなくても画面の警報は続ける
-        }
-    }
+    /// <summary>
+    /// Bluetooth 機器などは鳴り始めるまで時間がかかることがあるので、警報の表示を待たせないよう別スレッドで鳴らす。
+    /// 再生機器がなくて失敗しても、画面の警報は続ける。
+    /// </summary>
+    private static void Play(byte[] wave) => Task.Run(() => NativeMethods.PlaySound(
+        Marshal.UnsafeAddrOfPinnedArrayElement(wave, 0), 0,
+        NativeMethods.SND_ASYNC | NativeMethods.SND_MEMORY | NativeMethods.SND_NODEFAULT));
 
     private static byte[] CreateWave((double Frequency, double Seconds)[] notes)
     {
@@ -65,6 +57,9 @@ internal static class AlertSound
         writer.Write(bytes);
         foreach (var s in samples) writer.Write(s);
         writer.Flush();
-        return stream.ToArray();
+        // 再生が終わるまで Windows が直接読み続けるので、メモリ上で動かないように固定しておく
+        var pinned = GC.AllocateUninitializedArray<byte>((int)stream.Length, pinned: true);
+        stream.ToArray().CopyTo(pinned, 0);
+        return pinned;
     }
 }

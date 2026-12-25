@@ -64,6 +64,7 @@ internal sealed class TrayApp : ApplicationContext
         StartFeed();
         _clock.Start();
         if (_monitor.Home is null) _ui.Post(_ => ShowSettings(), null);
+        else _ui.Post(_ => _popup.Prepare(), null);
     }
 
     /// <summary>自動起動を設定したあとに exe を移動しても、次回から新しい場所で起動するようにする。</summary>
@@ -404,6 +405,7 @@ internal sealed class TrayApp : ApplicationContext
             _drill.Stop();
             _drill.Tick -= tick;
             _monitor.ClearDrill();
+            _popup.CloseDrill();
         };
         _drill.Tick += tick;
         _drill.Start();

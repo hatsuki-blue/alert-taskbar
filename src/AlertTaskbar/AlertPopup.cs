@@ -55,6 +55,22 @@ internal sealed class AlertPopup : Form
         }
     }
 
+    /// <summary>
+    /// 最初の警報の表示が描画の準備で遅れないよう、起動時に見えないところで一度描いておく。
+    /// </summary>
+    public void Prepare()
+    {
+        if (_monitor.Home is not { } home || Visible) return;
+        _ = Handle;
+        using var bitmap = new Bitmap(LogicalSize.Width, LogicalSize.Height);
+        using var g = Graphics.FromImage(bitmap);
+        var now = DateTimeOffset.UtcNow;
+        var area = new EewArea(home.Pref, home.Area, 45, 50, "10", now.AddSeconds(20));
+        var report = new EewReport("", now, "", 1, now, false, false, now.AddSeconds(-10),
+            new Hypocenter(" ", home.Lat, home.Lon, 10, 5), [area]);
+        DrawEew(g, new EewStatus(report, area, IsDrill: true, _time.GetTimestamp()));
+    }
+
     public void ShowEew(EewStatus status)
     {
         var eventId = status.Report.EventId;
@@ -86,6 +102,12 @@ internal sealed class AlertPopup : Form
     public void CloseDetail()
     {
         if (_detailBeside is not null) Dismiss();
+    }
+
+    /// <summary>訓練が終わったら、訓練の表示も一緒に片付ける。</summary>
+    public void CloseDrill()
+    {
+        if (_eew is { IsDrill: true } || _quake is { IsDrill: true }) Dismiss();
     }
 
     public void ShowQuake(QuakeRecord record)

@@ -9,6 +9,7 @@ internal static partial class NativeMethods
     public const uint EVENT_SYSTEM_FOREGROUND = 0x3;
     public const uint MF_STRING = 0x0, MF_CHECKED = 0x8, MF_SEPARATOR = 0x800;
     public const uint TPM_RIGHTBUTTON = 0x2, TPM_BOTTOMALIGN = 0x20, TPM_NONOTIFY = 0x80, TPM_RETURNCMD = 0x100;
+    public const uint SND_ASYNC = 0x1, SND_NODEFAULT = 0x2, SND_MEMORY = 0x4;
     public static readonly nint HWND_TOP = 0, HWND_TOPMOST = -1;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -62,6 +63,10 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool DestroyIcon(nint icon);
+
+    [LibraryImport("winmm.dll", EntryPoint = "PlaySoundW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool PlaySound(nint sound, nint module, uint flags);
 
     [LibraryImport("user32.dll")]
     public static partial nint CreatePopupMenu();

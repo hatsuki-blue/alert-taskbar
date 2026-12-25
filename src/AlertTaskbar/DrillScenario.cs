@@ -2,33 +2,58 @@ using AlertTaskbar.Core;
 
 namespace AlertTaskbar;
 
-/// <summary>「訓練表示」で流す一連の情報: 緊急地震速報 → 続報 → 地震情報。</summary>
+/// <summary>
+/// 「訓練表示」で流す一連の情報。実際と同じ順番で、緊急地震速報の第1報〜第5報、
+/// 震度速報 (区域ごとの震度)、各地の震度と続く。
+/// </summary>
 internal static class DrillScenario
 {
-    public static readonly TimeSpan ClearAfter = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan ClearAfter = TimeSpan.FromSeconds(50);
+
+    /// <summary>報を重ねるごとに推定が変わる様子。Seconds は訓練開始からの時間、Arrival は到達予想 (同)。</summary>
+    private static readonly (double Seconds, int From, int To, double Magnitude, int Depth, double DistanceKm, double Arrival)[] EewSteps =
+    [
+        (0, 45, 45, 6.1, 10, 88, 21),
+        (2, 45, 50, 6.4, 20, 92, 21),
+        (5, 50, 50, 6.7, 30, 95, 20),
+        (9, 50, 55, 6.8, 30, 95, 20),
+        (14, 50, 55, 6.9, 30, 96, 20),
+    ];
 
     public static IReadOnlyList<(TimeSpan After, Func<FeedMessage> Create)> Create(Municipality home)
     {
+        var jst = TimeSpan.FromHours(9);
         var eventId = $"DRILL-{Guid.NewGuid():N}";
-        var start = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9));
-        // 地図で波が近づく様子が分かるよう、現在地から少し離れた場所を震源にする
+        var start = DateTimeOffset.UtcNow.ToOffset(jst);
         var origin = start.AddSeconds(-8);
-        var epicenter = Geo.Destination(home.Location, 120, 95);
-        var hypocenter = new Hypocenter("訓練用の震源", epicenter.Lat, epicenter.Lon, 30, 6.8);
 
-        FeedMessage Eew(int serial, int from, int to)
+        // 地図で波が近づく様子が分かるよう、現在地から少し離れた場所を震源にする
+        Hypocenter Source(double magnitude, int depth, double distanceKm)
         {
-            var now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9));
-            var area = new EewArea(home.Pref, home.Area, from, to, "10", start.AddSeconds(20));
-            return new EewReport($"{eventId}-{serial}", now, eventId, serial, now, false, false, origin, hypocenter, [area]);
+            var p = Geo.Destination(home.Location, 120, distanceKm);
+            return new Hypocenter("訓練用の震源", p.Lat, p.Lon, depth, magnitude);
         }
 
-        return
-        [
-            (TimeSpan.Zero, () => Eew(1, 45, 50)),
-            (TimeSpan.FromSeconds(5), () => Eew(2, 50, 55)),
-            (TimeSpan.FromSeconds(28), () => new QuakeReport($"{eventId}-Q", start, QuakeReportType.DetailScale, start, start,
-                hypocenter, 50, "None", [new ObservedPoint(home.Pref, home.City + home.Ward, false, 50)])),
-        ];
+        QuakeReport Observed(string id, QuakeReportType type, Hypocenter hypocenter, ObservedPoint point) =>
+            new($"{eventId}-{id}", start, type, start, start, hypocenter, point.Scale, type == QuakeReportType.DetailScale ? "None" : "Checking", [point]);
+
+        var steps = new List<(TimeSpan, Func<FeedMessage>)>();
+        for (var i = 0; i < EewSteps.Length; i++)
+        {
+            var (step, serial) = (EewSteps[i], i + 1);
+            steps.Add((TimeSpan.FromSeconds(step.Seconds), () =>
+            {
+                var now = DateTimeOffset.UtcNow.ToOffset(jst);
+                var area = new EewArea(home.Pref, home.Area, step.From, step.To, "10", start.AddSeconds(step.Arrival));
+                return new EewReport($"{eventId}-{serial}", now, eventId, serial, now, false, false, origin,
+                    Source(step.Magnitude, step.Depth, step.DistanceKm), [area]);
+            }));
+        }
+        // 実際には地震の1分半ほど後に発表されるが、訓練では待たずに続ける
+        steps.Add((TimeSpan.FromSeconds(25), () => Observed("prompt", QuakeReportType.ScalePrompt, Hypocenter.None,
+            new ObservedPoint(home.Pref, home.Area, true, 50))));
+        steps.Add((TimeSpan.FromSeconds(33), () => Observed("detail", QuakeReportType.DetailScale, Source(6.9, 30, 96),
+            new ObservedPoint(home.Pref, home.City + home.Ward, false, 50))));
+        return steps;
     }
 }
