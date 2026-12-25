@@ -429,6 +429,7 @@ internal sealed class TrayApp : ApplicationContext
                 // 画面はメニューの処理が終わってから開く
                 new("現在地と通知の設定…", () => _ui.Post(_ => ShowSettings(), null)),
                 new("訓練表示（動作確認）", StartDrill),
+                new("強震モニタを開く（ブラウザ）", OpenKyoshinMonitor),
                 PopupMenu.Item.Separator,
                 .. SettingsForm.SizeNames.Select(n => new PopupMenu.Item($"大きさ: {n.Name}", () => ChangeSize(n.Size), n.Size == _settings.StripSize)),
                 PopupMenu.Item.Separator,
@@ -438,6 +439,22 @@ internal sealed class TrayApp : ApplicationContext
         finally
         {
             _strip.KeepOrder = false;
+        }
+    }
+
+    /// <summary>
+    /// 防災科研の強震モニタを公式ページで開く。画像から揺れを読み取って表示・配信することは、利用条件で控えるよう求められているので行わない。
+    /// https://www.kyoshin.bosai.go.jp/ja/about_kmoni/
+    /// </summary>
+    private static void OpenKyoshinMonitor()
+    {
+        try
+        {
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("http://www.kmoni.bosai.go.jp/") { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            ErrorLog.Write(e);
         }
     }
 
@@ -467,11 +484,12 @@ internal sealed class TrayApp : ApplicationContext
 
     private void SaveSettings(AppSettings settings, bool runAtStartup)
     {
-        // 設定画面を開いている間に帯が動かされたり拡大されたりしていたら、その状態を使う
+        // 設定画面を開いている間に帯が動かされたり、お知らせが届いたりしていたら、その状態を使う
         _settings = settings with
         {
             Placement = settings.StripPosition == StripPosition.Custom ? _settings.Placement : settings.Placement,
             StripMapZoom = _settings.StripMapZoom,
+            SeenSpecials = _settings.SeenSpecials,
         };
         ApplySettings();
         try
