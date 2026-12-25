@@ -16,6 +16,29 @@ public sealed class AreaCatalog
     /// <summary>海岸の埋立地など、境界線の外でもこの距離 (度) までなら最寄りの市区町村とみなす。</summary>
     private const double NearestLimit = 0.2;
 
+    /// <summary>名前に市区町村が入っていない観測点。</summary>
+    private static readonly (string Pref, string Station, string Name)[] Airports =
+    [
+        ("北海道", "新千歳空港", "千歳市"),
+        ("宮城県", "仙台空港", "名取市"),
+        ("千葉県", "成田国際空港", "成田市"),
+        ("東京都", "東京国際空港", "大田区"),
+        ("新潟県", "新潟空港", "新潟市東区"),
+        ("愛知県", "中部国際空港", "常滑市"),
+        ("大阪府", "大阪国際空港", "豊中市"),
+        ("大阪府", "関西国際空港", "泉佐野市"),
+        ("福岡県", "福岡空港", "福岡市博多区"),
+        ("鹿児島県", "鹿児島空港", "霧島市"),
+        ("沖縄県", "那覇空港", "那覇市"),
+    ];
+
+    /// <summary>本土側と区域が分かれている島。観測点名の町名で見分ける。</summary>
+    private static readonly Dictionary<string, string[]> SplitIslands = new()
+    {
+        ["薩摩川内市（甑島）"] = ["薩摩川内市里町", "薩摩川内市上甑町", "薩摩川内市下甑町", "薩摩川内市鹿島町", "薩摩川内市甑島"],
+        ["佐世保市（宇久島）"] = ["佐世保市宇久"],
+    };
+
     private sealed record Shape(Municipality Municipality, (double X, double Y)[][] Rings, double MinX, double MinY, double MaxX, double MaxY);
     private sealed record Alias(string Text, Municipality Municipality);
 
@@ -54,6 +77,7 @@ public sealed class AreaCatalog
 
         Municipalities = [.. _shapes.Select(s => s.Municipality)];
         Prefectures = [.. Municipalities.Select(m => m.Pref).Distinct()];
+        foreach (var (pref, station, name) in Airports) _aliases[pref].Add(new Alias(station, Find(pref, name)!));
     }
 
     private static (double X, double Y)[] DecodeRing(JsonElement ring)
@@ -73,7 +97,11 @@ public sealed class AreaCatalog
     private void AddAliases(Municipality m)
     {
         if (!_aliases.TryGetValue(m.Pref, out var list)) _aliases[m.Pref] = list = [];
-        if (m.Ward.Length > 0)
+        if (SplitIslands.TryGetValue(m.Name, out var towns))
+        {
+            list.AddRange(towns.Select(t => new Alias(Normalize(t), m)));
+        }
+        else if (m.Ward.Length > 0)
         {
             // 観測点名では「千葉市中央区」が「千葉中央区」と書かれる
             list.Add(new Alias(Normalize(m.City + m.Ward), m));
@@ -85,9 +113,14 @@ public sealed class AreaCatalog
         }
     }
 
-    /// <summary>全角/半角や「ヶ・ケ」などの表記ゆれを吸収する。</summary>
+    /// <summary>全角/半角、「ヶ・ケ」、旧字体 (檮原町と梼原町) などの表記ゆれを吸収する。</summary>
     internal static string Normalize(string s) => string.Concat(
-        s.Normalize(NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)).Select(c => c == 'ヶ' ? 'ケ' : c));
+        s.Normalize(NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)).Select(c => c switch
+        {
+            'ヶ' => 'ケ',
+            '檮' => '梼',
+            _ => c,
+        }));
 
     public bool IsKnownArea(string name) => _areaNames.Contains(Normalize(name));
 

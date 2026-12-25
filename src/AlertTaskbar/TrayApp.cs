@@ -49,11 +49,25 @@ internal sealed class TrayApp : ApplicationContext
         _clock.Tick += (_, _) => UpdateDisplay();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
+        KeepStartupPathCurrent();
         ApplySettings();
         _offlineSince = _time.GetTimestamp();
         StartFeed();
         _clock.Start();
         if (_monitor.Home is null) _ui.Post(_ => ShowSettings(), null);
+    }
+
+    /// <summary>自動起動を設定したあとに exe を移動しても、次回から新しい場所で起動するようにする。</summary>
+    private static void KeepStartupPathCurrent()
+    {
+        try
+        {
+            if (AppSettings.RunAtStartup) AppSettings.RunAtStartup = true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            ErrorLog.Write(e);
+        }
     }
 
     private void ApplySettings()

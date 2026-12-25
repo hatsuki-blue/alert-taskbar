@@ -50,6 +50,13 @@ public class AreaCatalogTests
     [InlineData("北海道", "渡島北斗市中央", "北斗市")]
     [InlineData("和歌山県", "和歌山日高川町土生", "日高川町")]
     [InlineData("茨城県", "龍ケ崎市役所", "龍ケ崎市")]
+    [InlineData("高知県", "梼原町広野", "檮原町")]
+    [InlineData("鹿児島県", "薩摩川内市中郷", "薩摩川内市")]
+    [InlineData("鹿児島県", "薩摩川内市下甑町青瀬", "薩摩川内市（甑島）")]
+    [InlineData("長崎県", "佐世保市宇久町", "佐世保市（宇久島）")]
+    [InlineData("長崎県", "佐世保市干尽町", "佐世保市")]
+    [InlineData("東京都", "東京国際空港", "大田区")]
+    [InlineData("新潟県", "新潟空港", "新潟市東区")]
     public void FindsMunicipalityByStationName(string pref, string station, string name) =>
         Assert.Equal(name, _catalog.FindByStation(pref, station)?.Name);
 

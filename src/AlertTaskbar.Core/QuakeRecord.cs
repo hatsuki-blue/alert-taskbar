@@ -87,8 +87,7 @@ public sealed class QuakeRecord
             }
             else if (point.Pref == home.Pref && catalog.FindByStation(point.Pref, point.Address) is { } m)
             {
-                // 市が複数区域に分かれる離島 (甑島など) は名前だけでは区別できないので、市としてまとめて扱う
-                if (m.City == home.City && m.Ward == home.Ward) city = Math.Max(city, point.Scale);
+                if (m == home) city = Math.Max(city, point.Scale);
                 if (m.Area == home.Area) area = Math.Max(area, point.Scale);
             }
         }

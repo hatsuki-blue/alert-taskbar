@@ -218,7 +218,7 @@ internal sealed class AlertPopup : Form
     {
         using var brush = new SolidBrush(Palette.SurfaceAlt);
         g.FillRectangle(brush, 0, 206, LogicalSize.Width, 30);
-        DrawText(g, isDrill ? "動作確認用の表示です（実際の地震ではありません）" : "情報源: 気象庁（P2P地震情報 経由）", 11.5f, FontStyle.Regular, Palette.SubText, 16, 210, 280, 22);
+        DrawText(g, isDrill ? "訓練です。実際の地震ではありません。" : "情報源: 気象庁（P2P地震情報 経由）", 11.5f, FontStyle.Regular, Palette.SubText, 16, 210, 280, 22);
         DrawText(g, "クリックで閉じる", 11.5f, FontStyle.Regular, Palette.SubText, 300, 210, 124, 22, StringAlignment.Far);
     }
 
