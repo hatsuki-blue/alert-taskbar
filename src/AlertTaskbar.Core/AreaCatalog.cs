@@ -1,0 +1,161 @@
+using System.Text;
+using System.Text.Json;
+
+namespace AlertTaskbar.Core;
+
+/// <param name="Area">気象庁の地震情報で使われる区域名 (例: 千葉県北西部)。</param>
+public sealed record Municipality(string Pref, string City, string Ward, string Name, string Area, double Lat, double Lon)
+{
+    public string FullName => Pref + Name;
+    public override string ToString() => Name;
+}
+
+/// <summary>市区町村と気象庁の区域の対応表。座標や観測点名から市区町村を引く。</summary>
+public sealed class AreaCatalog
+{
+    /// <summary>海岸の埋立地など、境界線の外でもこの距離 (度) までなら最寄りの市区町村とみなす。</summary>
+    private const double NearestLimit = 0.2;
+
+    private sealed record Shape(Municipality Municipality, (double X, double Y)[][] Rings, double MinX, double MinY, double MaxX, double MaxY);
+    private sealed record Alias(string Text, Municipality Municipality);
+
+    private readonly List<Shape> _shapes = [];
+    private readonly Dictionary<string, List<Alias>> _aliases = [];
+    private readonly HashSet<string> _areaNames = [];
+
+    public static AreaCatalog Default { get; } = LoadEmbedded();
+
+    public IReadOnlyList<string> Prefectures { get; }
+    public IReadOnlyList<Municipality> Municipalities { get; }
+
+    private static AreaCatalog LoadEmbedded()
+    {
+        using var stream = typeof(AreaCatalog).Assembly.GetManifestResourceStream("areas.json")!;
+        using var document = JsonDocument.Parse(stream);
+        return new AreaCatalog(document.RootElement);
+    }
+
+    private AreaCatalog(JsonElement root)
+    {
+        foreach (var area in root.GetProperty("areas").EnumerateArray())
+            _areaNames.Add(Normalize(area.GetProperty("name").GetString()!));
+
+        foreach (var m in root.GetProperty("municipalities").EnumerateArray())
+        {
+            string Get(string key) => m.GetProperty(key).GetString()!;
+            var municipality = new Municipality(Get("pref"), Get("city"), Get("ward"), Get("name"), Get("area"),
+                m.GetProperty("lat").GetDouble(), m.GetProperty("lon").GetDouble());
+            var rings = m.GetProperty("rings").EnumerateArray().Select(DecodeRing).ToArray();
+            var points = rings.SelectMany(r => r).ToArray();
+            _shapes.Add(new Shape(municipality, rings,
+                points.Min(p => p.X), points.Min(p => p.Y), points.Max(p => p.X), points.Max(p => p.Y)));
+            AddAliases(municipality);
+        }
+
+        Municipalities = [.. _shapes.Select(s => s.Municipality)];
+        Prefectures = [.. Municipalities.Select(m => m.Pref).Distinct()];
+    }
+
+    private static (double X, double Y)[] DecodeRing(JsonElement ring)
+    {
+        var values = ring.EnumerateArray().Select(v => v.GetInt32()).ToArray();
+        var points = new (double X, double Y)[values.Length / 2];
+        int x = 0, y = 0;
+        for (var i = 0; i < points.Length; i++)
+        {
+            x += values[i * 2];
+            y += values[i * 2 + 1];
+            points[i] = (x / 1000.0, y / 1000.0);
+        }
+        return points;
+    }
+
+    private void AddAliases(Municipality m)
+    {
+        if (!_aliases.TryGetValue(m.Pref, out var list)) _aliases[m.Pref] = list = [];
+        if (m.Ward.Length > 0)
+        {
+            // 観測点名では「千葉市中央区」が「千葉中央区」と書かれる
+            list.Add(new Alias(Normalize(m.City + m.Ward), m));
+            list.Add(new Alias(Normalize(m.City.TrimEnd('市') + m.Ward), m));
+        }
+        else
+        {
+            list.Add(new Alias(Normalize(m.City), m));
+        }
+    }
+
+    /// <summary>全角/半角や「ヶ・ケ」などの表記ゆれを吸収する。</summary>
+    internal static string Normalize(string s) => string.Concat(
+        s.Normalize(NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)).Select(c => c == 'ヶ' ? 'ケ' : c));
+
+    public bool IsKnownArea(string name) => _areaNames.Contains(Normalize(name));
+
+    public static bool SameArea(string a, string b) => Normalize(a) == Normalize(b);
+
+    public Municipality? Find(string pref, string name) =>
+        Municipalities.FirstOrDefault(m => m.Pref == pref && m.Name == name);
+
+    /// <summary>緯度経度から市区町村を求める。日本の外なら null。</summary>
+    public Municipality? FindByLocation(double latitude, double longitude)
+    {
+        // 他の自治体に囲まれた村 (刈羽村など) は両方の境界線の内側になるので、小さい方を採る
+        var inside = _shapes
+            .Where(s => longitude >= s.MinX && longitude <= s.MaxX && latitude >= s.MinY && latitude <= s.MaxY &&
+                        s.Rings.Any(r => Contains(r, longitude, latitude)))
+            .MinBy(s => (s.MaxX - s.MinX) * (s.MaxY - s.MinY));
+        if (inside is not null) return inside.Municipality;
+
+        var shrink = Math.Cos(latitude * Math.PI / 180);
+        Municipality? best = null;
+        var bestDistance = NearestLimit * NearestLimit;
+        foreach (var s in _shapes)
+        {
+            foreach (var ring in s.Rings)
+            {
+                for (var i = 0; i < ring.Length; i++)
+                {
+                    var d = DistanceSquared(ring[i], ring[(i + 1) % ring.Length], longitude, latitude, shrink);
+                    if (d < bestDistance) (best, bestDistance) = (s.Municipality, d);
+                }
+            }
+        }
+        return best;
+    }
+
+    /// <summary>震度観測点名 (例: 千葉中央区都町) から市区町村を推定する。</summary>
+    public Municipality? FindByStation(string pref, string station)
+    {
+        if (!_aliases.TryGetValue(pref, out var aliases)) return null;
+        var text = Normalize(station);
+        Municipality? best = null;
+        int bestIndex = int.MaxValue, bestLength = 0;
+        foreach (var alias in aliases)
+        {
+            var index = text.IndexOf(alias.Text, StringComparison.Ordinal);
+            if (index < 0 || index > bestIndex || (index == bestIndex && alias.Text.Length <= bestLength)) continue;
+            (best, bestIndex, bestLength) = (alias.Municipality, index, alias.Text.Length);
+        }
+        return best;
+    }
+
+    private static bool Contains((double X, double Y)[] ring, double x, double y)
+    {
+        var inside = false;
+        for (int i = 0, j = ring.Length - 1; i < ring.Length; j = i++)
+        {
+            var (a, b) = (ring[i], ring[j]);
+            if (a.Y > y != b.Y > y && x < (b.X - a.X) * (y - a.Y) / (b.Y - a.Y) + a.X) inside = !inside;
+        }
+        return inside;
+    }
+
+    private static double DistanceSquared((double X, double Y) a, (double X, double Y) b, double x, double y, double shrink)
+    {
+        double ax = (a.X - x) * shrink, ay = a.Y - y, dx = (b.X - a.X) * shrink, dy = b.Y - a.Y;
+        var length = dx * dx + dy * dy;
+        var t = length == 0 ? 0 : Math.Clamp(-(ax * dx + ay * dy) / length, 0, 1);
+        double px = ax + t * dx, py = ay + t * dy;
+        return px * px + py * py;
+    }
+}

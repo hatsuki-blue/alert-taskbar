@@ -1,0 +1,33 @@
+using AlertTaskbar.Core;
+
+namespace AlertTaskbar;
+
+internal static class Program
+{
+    public const string AppName = "地震速報タスクバー";
+
+    /// <summary>引数: --ws URL --api URL で接続先を変更できる (開発・動作確認用)。</summary>
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        using var mutex = new Mutex(initiallyOwned: true, @"Local\AlertTaskbar.SingleInstance", out var isFirst);
+        if (!isFirst) return;
+
+        // 常駐して警報を待つアプリなので、画面処理の一時的なエラーでは終了せず、記録して続ける
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => ErrorLog.Write(e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => ErrorLog.Write(e.ExceptionObject);
+        TaskScheduler.UnobservedTaskException += (_, e) => ErrorLog.Write(e.Exception);
+
+        ApplicationConfiguration.Initialize();
+        Application.Run(new TrayApp(
+            UriArgument(args, "--ws") ?? P2pQuakeClient.DefaultSocketUri,
+            UriArgument(args, "--api") ?? P2pQuakeClient.DefaultApiBaseUri));
+    }
+
+    private static Uri? UriArgument(string[] args, string name)
+    {
+        var index = Array.IndexOf(args, name);
+        return index >= 0 && index + 1 < args.Length ? new Uri(args[index + 1]) : null;
+    }
+}

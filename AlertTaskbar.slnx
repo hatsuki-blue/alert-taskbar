@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AlertTaskbar.Core/AlertTaskbar.Core.csproj" />
+    <Project Path="src/AlertTaskbar/AlertTaskbar.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AlertTaskbar.Tests/AlertTaskbar.Tests.csproj" />
+  </Folder>
+</Solution>

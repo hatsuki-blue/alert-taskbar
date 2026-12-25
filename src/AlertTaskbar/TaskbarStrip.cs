@@ -1,0 +1,207 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+
+namespace AlertTaskbar;
+
+/// <param name="Alert">緊急地震速報の表示中は背景を塗る色。通常は null。</param>
+internal sealed record StripContent(int BadgeScale, string Line1, string Line2, Color? Alert = null, bool IsWarning = false);
+
+/// <summary>
+/// タスクバーの上に重ねて表示する小さな帯。Windows 11 ではタスクバーへの埋め込みが
+/// 公式に提供されていないため、最前面の透過ウィンドウをタスクバーの位置に合わせて置く。
+/// </summary>
+internal sealed class TaskbarStrip : Form
+{
+    private const int LogicalWidth = 300;
+
+    private readonly System.Windows.Forms.Timer _placementTimer = new() { Interval = 500 };
+    private readonly NativeMethods.WinEventProc _foregroundChanged;
+    private readonly nint _hook;
+    private StripContent _content = new(-1, Program.AppName, "接続中…");
+    private StripPosition _position;
+    private int _offset;
+    private bool _hovered;
+    private bool _isLight;
+    private Rectangle _placed;
+
+    public TaskbarStrip()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        AutoScaleMode = AutoScaleMode.None;
+        Cursor = Cursors.Hand;
+        Text = Program.AppName;
+
+        _placementTimer.Tick += (_, _) => UpdatePlacement();
+        // タスクバーをクリックすると帯の上に来てしまうため、前面のウィンドウが変わるたびに並べ直す
+        // (OS からのコールバック内で例外を出すとアプリが落ちるので、処理はメッセージループに回す)
+        _foregroundChanged = (_, _, _, _, _, _, _) => { if (IsHandleCreated) BeginInvoke(UpdatePlacement); };
+        _hook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND,
+            0, _foregroundChanged, 0, 0, 0);
+    }
+
+    /// <summary>帯が表示されていればその位置。一覧を帯の真上に開くために使う。</summary>
+    public Rectangle? PlacedBounds => Visible ? _placed : null;
+
+    /// <summary>メニュー表示中など、帯を最前面に出し直すのを止める。</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool KeepOrder { get; set; }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var p = base.CreateParams;
+            p.ExStyle |= NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TOOLWINDOW |
+                         NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST;
+            return p;
+        }
+    }
+
+    public void Configure(StripPosition position, int offset)
+    {
+        (_position, _offset) = (position, offset);
+        _placementTimer.Enabled = position != StripPosition.Hidden;
+        UpdatePlacement();
+    }
+
+    public void SetContent(StripContent content)
+    {
+        if (content == _content) return;
+        _content = content;
+        if (Visible) Render();
+    }
+
+    private void UpdatePlacement()
+    {
+        if (IsDisposed) return;
+        if (_position == StripPosition.Hidden || FindPlacement() is not { } bounds)
+        {
+            if (Visible) Hide();
+            return;
+        }
+
+        var isLight = AppSettings.IsTaskbarLight;
+        var changed = bounds != _placed || isLight != _isLight || !Visible;
+        (_placed, _isLight) = (bounds, isLight);
+        if (!Visible) Show();
+        if (changed) Render();
+        if (KeepOrder) return;
+        // 同じ「最前面」扱いのタスクバーより上に来るよう、最前面グループの先頭へ移す
+        const uint flags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE;
+        NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0, flags);
+        NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, flags);
+    }
+
+    /// <summary>帯を置く位置。タスクバーが隠れている・縦置き・全画面アプリの使用中は null。</summary>
+    private Rectangle? FindPlacement()
+    {
+        var taskbar = NativeMethods.FindWindowEx(0, 0, "Shell_TrayWnd", null);
+        if (taskbar == 0 || !NativeMethods.GetWindowRect(taskbar, out var rect)) return null;
+
+        var bar = rect.ToRectangle();
+        var screen = Screen.FromRectangle(bar).Bounds;
+        if (bar.Width <= bar.Height) return null;
+        if (Rectangle.Intersect(bar, screen).Height < bar.Height * 0.6) return null;
+        if (IsFullScreenAppActive(taskbar, screen)) return null;
+
+        var right = bar.Right;
+        var tray = NativeMethods.FindWindowEx(taskbar, 0, "TrayNotifyWnd", null);
+        if (tray != 0 && NativeMethods.GetWindowRect(tray, out var trayRect) && trayRect.Left > bar.Left + bar.Width / 4)
+            right = trayRect.Left;
+
+        var scale = DeviceDpi / 96f;
+        var width = (int)(LogicalWidth * scale);
+        var margin = (int)(6 * scale);
+        var x = _position == StripPosition.Left ? bar.Left + margin : right - width - margin;
+        x = Math.Clamp(x + (int)(_offset * scale), bar.Left, Math.Max(bar.Left, bar.Right - width));
+        return new Rectangle(x, bar.Top, width, bar.Height);
+    }
+
+    private static bool IsFullScreenAppActive(nint taskbar, Rectangle screen)
+    {
+        var window = NativeMethods.GetForegroundWindow();
+        if (window == 0 || window == taskbar || !NativeMethods.GetWindowRect(window, out var rect)) return false;
+        if (!rect.ToRectangle().Contains(screen)) return false;
+        var name = new char[64];
+        var length = NativeMethods.GetClassName(window, name, name.Length);
+        // デスクトップ自体は画面全体を覆うウィンドウなので除外する
+        return new string(name, 0, length) is not ("Progman" or "WorkerW" or "#32769" or "Windows.UI.Core.CoreWindow" or "XamlExplorerHostIslandWindow");
+    }
+
+    private void Render()
+    {
+        using var bitmap = new Bitmap(_placed.Width, _placed.Height, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(bitmap)) Draw(g, _placed.Size);
+        NativeMethods.SetLayeredBitmap(Handle, bitmap, _placed.Location);
+    }
+
+    private void Draw(Graphics g, Size size)
+    {
+        var scale = DeviceDpi / 96f;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+        var isDarkBack = _content.Alert is not null || !_isLight;
+        var text = isDarkBack ? Palette.Text : Color.FromArgb(0x1A, 0x1A, 0x1A);
+        var sub = _content.Alert is not null ? Color.White : isDarkBack ? Palette.SubText : Color.FromArgb(0x50, 0x50, 0x50);
+        // アルファ0の部分はクリックが素通りするので、ごく薄く塗っておく
+        var back = _content.Alert ?? Color.FromArgb(_hovered ? 28 : 1, isDarkBack ? Color.White : Color.Black);
+
+        var inset = Math.Min(3 * scale, size.Height * 0.05f);
+        var body = new RectangleF(0, inset, size.Width - 1, size.Height - inset * 2);
+        using (var path = Palette.RoundedRectangle(body, 5 * scale))
+        using (var brush = new SolidBrush(back)) g.FillPath(brush, path);
+
+        var badgeHeight = Math.Min(30 * scale, body.Height * 0.86f);
+        var badge = new RectangleF(6 * scale, (size.Height - badgeHeight) / 2, badgeHeight * 1.2f, badgeHeight);
+        Palette.DrawBadge(g, badge, _content.BadgeScale);
+
+        var left = badge.Right + 7 * scale;
+        var width = size.Width - left - 4 * scale;
+        var lineHeight = Math.Min(17 * scale, body.Height / 2);
+        var top = size.Height / 2f - lineHeight;
+        // 「小さいタスクバー」でも2行が重ならないよう、行の高さに合わせて文字を縮める
+        using var font1 = Palette.Font(lineHeight * 0.735f, FontStyle.Bold);
+        using var font2 = Palette.Font(lineHeight * 0.68f);
+        using var brush1 = new SolidBrush(_content.IsWarning ? (isDarkBack ? Palette.Warning : Color.FromArgb(0xB0, 0x50, 0x00)) : text);
+        using var brush2 = new SolidBrush(sub);
+        using var format = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Trimming = StringTrimming.EllipsisCharacter,
+            LineAlignment = StringAlignment.Center,
+        };
+        g.DrawString(_content.Line1, font1, brush1, new RectangleF(left, top, width, lineHeight), format);
+        g.DrawString(_content.Line2, font2, brush2, new RectangleF(left, top + lineHeight, width, lineHeight), format);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        _hovered = true;
+        Render();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        _hovered = false;
+        if (Visible) Render();
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e) { }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _placementTimer.Dispose();
+            if (_hook != 0) NativeMethods.UnhookWinEvent(_hook);
+        }
+        base.Dispose(disposing);
+    }
+}
