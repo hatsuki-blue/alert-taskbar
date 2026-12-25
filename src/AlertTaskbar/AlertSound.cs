@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using AlertTaskbar.Core;
 
 namespace AlertTaskbar;
 
@@ -20,6 +21,50 @@ internal static class AlertSound
     private static readonly Lock Gate = new();
     /// <summary>鳴っている音の重さと、鳴り終わる時点。</summary>
     private static (int Level, long EndsAt) _playing;
+
+    /// <summary>音量を確かめる間隔。音量を戻してから鳴るまでの遅れになる。</summary>
+    private const int VolumeCheckInterval = 200;
+    private static readonly SilenceWatch Silence = new();
+    private static readonly System.Threading.Timer VolumeTimer = new(_ => CheckVolume());
+    private static volatile bool _isRepeating;
+
+    /// <summary>
+    /// 現在地がこれから揺れるか、揺れている間は true にする。その間に音量を 0 から戻したら、警報の音をもう一度鳴らす。
+    /// 警報の音は出たときと予想が強まったときにしか鳴らないので、音を消していた間に鳴り終わると、戻しても何も聞こえず気づけない。
+    /// </summary>
+    public static bool RepeatsEewWhenUnmuted
+    {
+        set
+        {
+            // 警報の表示を遅らせないよう、音量の確認が終わるのを待たない
+            if (_isRepeating == value) return;
+            _isRepeating = value;
+            if (value) VolumeTimer.Change(0, Timeout.Infinite);
+        }
+    }
+
+    private static void CheckVolume()
+    {
+        lock (Silence)
+        {
+            if (!_isRepeating)
+            {
+                Silence.Reset();
+                return;
+            }
+            bool? isAudible = null;
+            try
+            {
+                isAudible = AudioSession.IsAudible();
+            }
+            catch (Exception e) when (e is COMException or InvalidCastException)
+            {
+                // 再生機器がないなど。次にまた確かめる
+            }
+            if (Silence.Update(isAudible)) PlayEew();
+            VolumeTimer.Change(VolumeCheckInterval, Timeout.Infinite);
+        }
+    }
 
     public static void PlayEew() => Play(EewWave, 3);
     public static void PlayTsunami() => Play(TsunamiWave, 2);
@@ -51,7 +96,13 @@ internal static class AlertSound
         try
         {
             // 音を遅らせないよう、鳴らし始めてから確かめる
-            if (AudioSession.RestoreIfSilenced()) ErrorLog.Write("音量ミキサーでこのアプリの音が消されていたため、元に戻しました");
+            lock (Silence)
+            {
+                if (!AudioSession.RestoreIfSilenced()) return;
+                // 利用者が戻したのではないので、もう一度鳴らさない
+                Silence.Reset();
+            }
+            ErrorLog.Write("音量ミキサーでこのアプリの音が消されていたため、元に戻しました");
         }
         catch (Exception e) when (e is COMException or InvalidCastException)
         {

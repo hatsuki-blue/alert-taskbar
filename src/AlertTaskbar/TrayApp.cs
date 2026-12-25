@@ -414,6 +414,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         ShowPendingSpecial();
         if (_notices.Tsunami is { } tsunami) _popup.UpdateNotice(NoticeText.Popup(tsunami, null, _monitor.Home));
+        AlertSound.RepeatsEewWhenUnmuted = _settings.PlaySound && _monitor.ActiveEew?.IsUrgent(_monitor.Home, _time) == true;
         _strip.SetContent(ComposeStrip());
         UpdateTrayIcon();
         // 秒読みの間だけ細かく更新し、普段は負荷を抑える
