@@ -22,15 +22,34 @@ internal static class AudioSession
         return true;
     }
 
+    /// <summary>このアプリの音が聞こえる状態か。パソコン全体の音量と、このアプリだけの音量の両方を見る。</summary>
+    public static bool IsAudible()
+    {
+        var master = Activate<IAudioEndpointVolume>();
+        Marshal.ThrowExceptionForHR(master.GetMasterVolumeLevelScalar(out var masterLevel));
+        Marshal.ThrowExceptionForHR(master.GetMute(out var isMasterMuted));
+        if (masterLevel <= 0 || isMasterMuted) return false;
+        var volume = Open();
+        Marshal.ThrowExceptionForHR(volume.GetMasterVolume(out var level));
+        Marshal.ThrowExceptionForHR(volume.GetMute(out var isMuted));
+        return level > 0 && !isMuted;
+    }
+
     /// <summary>既定の再生機器での、このアプリの音量。再生機器がなければ <see cref="COMException"/>。</summary>
     internal static ISimpleAudioVolume Open()
+    {
+        Marshal.ThrowExceptionForHR(Activate<IAudioSessionManager>().GetSimpleAudioVolume(0, 0, out var volume));
+        return volume;
+    }
+
+    /// <summary>既定の再生機器の機能を1つ取り出す。</summary>
+    private static T Activate<T>()
     {
         const int eRender = 0, eConsole = 0, CLSCTX_ALL = 0x17;
         var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
         Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(eRender, eConsole, out var device));
-        Marshal.ThrowExceptionForHR(device.Activate(typeof(IAudioSessionManager).GUID, CLSCTX_ALL, 0, out var manager));
-        Marshal.ThrowExceptionForHR(((IAudioSessionManager)manager).GetSimpleAudioVolume(0, 0, out var volume));
-        return volume;
+        Marshal.ThrowExceptionForHR(device.Activate(typeof(T).GUID, CLSCTX_ALL, 0, out var result));
+        return (T)result;
     }
 
     // 使わないメソッドも、呼び出し位置を合わせるために並べてある
@@ -49,6 +68,24 @@ internal static class AudioSession
     private interface IMMDevice
     {
         [PreserveSig] int Activate(in Guid iid, int context, nint parameters, [MarshalAs(UnmanagedType.IUnknown)] out object result);
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioEndpointVolume
+    {
+        [PreserveSig] int RegisterControlChangeNotify(nint notify);
+        [PreserveSig] int UnregisterControlChangeNotify(nint notify);
+        [PreserveSig] int GetChannelCount(out uint count);
+        [PreserveSig] int SetMasterVolumeLevel(float decibels, nint context);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float level, nint context);
+        [PreserveSig] int GetMasterVolumeLevel(out float decibels);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+        [PreserveSig] int SetChannelVolumeLevel(uint channel, float decibels, nint context);
+        [PreserveSig] int SetChannelVolumeLevelScalar(uint channel, float level, nint context);
+        [PreserveSig] int GetChannelVolumeLevel(uint channel, out float decibels);
+        [PreserveSig] int GetChannelVolumeLevelScalar(uint channel, out float level);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool isMuted, nint context);
+        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool isMuted);
     }
 
     [ComImport, Guid("BFA971F1-4D5E-40BB-935E-967039BFBEE4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
