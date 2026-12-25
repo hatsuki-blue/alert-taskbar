@@ -81,7 +81,8 @@ internal sealed class TrayApp : ApplicationContext
 
     private void ApplySettings()
     {
-        _monitor.Home = _monitor.Catalog.Find(_settings.Pref, _settings.Municipality);
+        var home = _monitor.Catalog.Find(_settings.Pref, _settings.Municipality);
+        _monitor.Home = home is not null && _settings.Point is { } point ? home with { Lat = point.Lat, Lon = point.Lon } : home;
         _monitor.NotifyScale = _settings.NotifyScale;
         _monitor.NotifyAllEew = _settings.NotifyAllEew;
         _strip.Configure(_settings.Placement, _settings.StripSize, _settings.StripMapZoom);
@@ -133,7 +134,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private void OnEewAlert(EewStatus eew, bool isFirst)
     {
-        _popup.ShowEew(eew);
+        if (_settings.ShowEewPopup) _popup.ShowEew(eew);
         if (eew.Report.IsCancelled) return;
         // 初回と、予想震度が上がったときだけ鳴らす
         var scale = AlertPopup.PeakScale(eew);
@@ -146,7 +147,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private void OnQuakeAlert(QuakeRecord quake, LocalIntensity local)
     {
-        _popup.ShowQuake(quake);
+        if (_settings.ShowQuakePopup) _popup.ShowQuake(quake);
         if (_settings.PlaySound) AlertSound.PlayQuake();
     }
 

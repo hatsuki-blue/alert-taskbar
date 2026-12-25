@@ -103,7 +103,7 @@ public sealed class QuakeRecord
             }
             else if (point.Pref == home.Pref && catalog.FindByStation(point.Pref, point.Address) is { } m)
             {
-                if (m == home) city = Math.Max(city, point.Scale);
+                if (m.IsSameCity(home)) city = Math.Max(city, point.Scale);
                 if (m.Area == home.Area) area = Math.Max(area, point.Scale);
             }
         }

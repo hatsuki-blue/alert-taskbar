@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AlertTaskbar.Core;
 using Microsoft.Win32;
 
 namespace AlertTaskbar;
@@ -41,9 +42,14 @@ internal sealed record AppSettings
 
     public string Pref { get; init; } = "";
     public string Municipality { get; init; } = "";
+    /// <summary>座標で指定した現在地。市区町村で選んだときは null で、その代表点を使う。</summary>
+    public double? Latitude { get; init; }
+    public double? Longitude { get; init; }
     public int NotifyScale { get; init; } = 30;
     public bool NotifyAllEew { get; init; }
     public bool PlaySound { get; init; } = true;
+    public bool ShowEewPopup { get; init; } = true;
+    public bool ShowQuakePopup { get; init; } = true;
     public StripSize StripSize { get; init; } = StripSize.Large;
     /// <summary>帯の地図の倍率 (ホイールで変える)。</summary>
     public double StripMapZoom { get; init; } = 1;
@@ -58,6 +64,13 @@ internal sealed record AppSettings
     /// <summary>1.2.0 にあった、地図を表示するかどうかの設定。</summary>
     [JsonPropertyName("ShowStripMap"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? LegacyShowStripMap { get; init; }
+
+    [JsonIgnore]
+    public GeoPoint? Point
+    {
+        get => Latitude is { } lat && Longitude is { } lon ? new GeoPoint(lat, lon) : null;
+        init => (Latitude, Longitude) = (value?.Lat, value?.Lon);
+    }
 
     [JsonIgnore]
     public StripPlacement Placement

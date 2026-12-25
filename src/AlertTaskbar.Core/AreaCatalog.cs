@@ -7,7 +7,9 @@ namespace AlertTaskbar.Core;
 public sealed record Municipality(string Pref, string City, string Ward, string Name, string Area, double Lat, double Lon)
 {
     public string FullName => Pref + Name;
+    /// <summary>市区町村の代表点。登録地点では、利用者が指定した座標に置き換わっていることがある。</summary>
     public GeoPoint Location => new(Lat, Lon);
+    public bool IsSameCity(Municipality other) => Pref == other.Pref && Name == other.Name;
     public override string ToString() => Name;
 }
 
