@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AlertTaskbar.Core;
@@ -65,6 +67,10 @@ internal sealed record AppSettings
     public bool ShowSpecialPopup { get; init; } = true;
     /// <summary>P2P地震情報の利用者による揺れの報告を帯に出す。</summary>
     public bool ShowFeltReports { get; init; } = true;
+    /// <summary>AXIS のアクセストークン。この Windows の利用者にしか読めないように暗号化してある。未登録なら空。</summary>
+    public string ProtectedAxisToken { get; init; } = "";
+    /// <summary>AXIS のトークンの更新を最後に試した時刻。更新は1日1回までに抑える。</summary>
+    public DateTimeOffset? AxisRefreshTriedAt { get; init; }
     /// <summary>すでに知らせた臨時情報。1週間続くので、起動するたびに知らせないようにする。</summary>
     public IReadOnlyList<string> SeenSpecials { get; init; } = [];
     public StripSize StripSize { get; init; } = StripSize.Large;
@@ -88,6 +94,25 @@ internal sealed record AppSettings
     {
         get => Latitude is { } lat && Longitude is { } lon ? new GeoPoint(lat, lon) : null;
         init => (Latitude, Longitude) = (value?.Lat, value?.Lon);
+    }
+
+    [JsonIgnore]
+    public string AxisToken
+    {
+        get
+        {
+            try
+            {
+                return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(ProtectedAxisToken), null, DataProtectionScope.CurrentUser));
+            }
+            catch (Exception e) when (e is CryptographicException or FormatException)
+            {
+                // 未登録か、別のパソコンから設定ファイルを写したとき
+                return "";
+            }
+        }
+        init => ProtectedAxisToken = value.Length == 0 ? ""
+            : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
     }
 
     [JsonIgnore]

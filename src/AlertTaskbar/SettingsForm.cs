@@ -43,6 +43,8 @@ internal sealed class SettingsForm : Form
     private readonly ComboBox _host = CreateCombo(210);
     private readonly CheckBox _startup = new() { Text = "Windows の起動時に自動で開始する", AutoSize = true };
 
+    /// <summary>追加の配信元 (AXIS) の設定を開くボタンが押されたとき。</summary>
+    public event Action? AxisRequested;
     /// <summary>「保存」が押されたとき、新しい設定と、自動起動するかどうかを渡す。</summary>
     public event Action<AppSettings, bool>? Saved;
 
@@ -92,6 +94,8 @@ internal sealed class SettingsForm : Form
             CreateRow(CreateLabel("タスクバーへの付け方"), _host),
             CreateNote("表示は左右にドラッグして動かせます。地図の上でマウスホイールを回すと、拡大・縮小できます。"),
             _startup), 0, 1);
+        var axis = new Button { Text = "緊急地震速報の配信元を追加（AXIS）…", AutoSize = true, Padding = new Padding(6, 3, 6, 3) };
+        axis.Click += (_, _) => AxisRequested?.Invoke();
         var notifications = CreateGroup("通知",
             CreateRow(CreateLabel("現在地が"), _scale, CreateLabel("のとき地震情報を通知する")),
             _quakePopup,
@@ -105,7 +109,8 @@ internal sealed class SettingsForm : Form
             CreateNote("現在地に震度4以上の予想が出たときと、近くの海岸に津波警報・注意報が出たときは、震度の設定に関係なく通知します。\n" +
                        "通知しない情報も、タスクバーには表示します。\n" +
                        "ポップアップを出さないときも、タスクバーの表示と通知音は変わりません。\n" +
-                       "音を止めるときは「通知音を鳴らす」を外してください。Windows の音量ミキサーでこのアプリだけ音を消しても、次に鳴らすときに元に戻します。"));
+                       "音を止めるときは「通知音を鳴らす」を外してください。Windows の音量ミキサーでこのアプリだけ音を消しても、次に鳴らすときに元に戻します。"),
+            axis);
         layout.Controls.Add(notifications, 1, 0);
         layout.SetRowSpan(notifications, 2);
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };

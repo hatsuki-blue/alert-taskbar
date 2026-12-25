@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -30,6 +31,9 @@ public abstract class FeedClient(FeedSource source) : IDisposable
     /// <summary>止められるまで受信を続ける。</summary>
     public abstract Task RunAsync(CancellationToken token);
 
+    /// <summary>ネットワークが変わったときなどに、待たずに受信し直す。どのスレッドから呼んでもよい。</summary>
+    public abstract void Refresh();
+
     protected void OnMessage(FeedMessage message) => MessageReceived?.Invoke(message);
     protected void OnHistory(IReadOnlyList<FeedMessage> messages, DateTimeOffset serverNow) => HistoryReceived?.Invoke(messages, serverNow);
     protected void OnState(FeedState state) => StateChanged?.Invoke(state);
@@ -53,11 +57,24 @@ public abstract class FeedClient(FeedSource source) : IDisposable
 }
 
 /// <summary>WebSocket での常時接続。切れたら自動でつなぎ直し、つなぐたびに直前の情報を取りに行く。</summary>
-public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedClient(source)
+/// <param name="socketUri">接続先。接続のたびに決める配信元では null にして <see cref="PrepareAsync"/> で決める。</param>
+public abstract class SocketFeedClient(FeedSource source, Uri? socketUri) : FeedClient(source)
 {
-    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(15);
+    /// <summary>つなぎ直しを続けて失敗したときの、間隔の上限。</summary>
+    protected virtual TimeSpan MaxRetryDelay => TimeSpan.FromSeconds(15);
+    /// <summary>切り替えのとき、新しい接続と古い接続を一瞬だけ同時に使ってよいか。</summary>
+    protected virtual bool AllowsOverlap => true;
+    /// <summary>安定していた接続が切れたとき、つなぎ直すまでに待つ時間。</summary>
+    protected virtual TimeSpan FirstRetryDelay => TimeSpan.Zero;
+    /// <summary>応答のない接続を見つけるための、呼びかけの間隔と応答を待つ時間。大地震の直後は回線が混むので、短くしすぎない。</summary>
+    protected virtual (TimeSpan Interval, TimeSpan Timeout) KeepAlive => (TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
     /// <summary>これより長く続いた接続は、正常だったとみなす。</summary>
     private static readonly TimeSpan StableConnection = TimeSpan.FromSeconds(30);
+
+    /// <summary><see cref="Refresh"/> で、つなぎ直しの待ち時間や次の切り替えまでの時間を打ち切る。</summary>
+    private readonly SemaphoreSlim _refresh = new(0, 1);
+    /// <summary>接続を試している最中なら、それをやめさせるもの。</summary>
+    private CancellationTokenSource? _connecting;
 
     /// <summary>
     /// この時間ごとに新しい接続へ切り替える。長時間の接続が黙って配信対象から外れていても、
@@ -71,6 +88,16 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
     /// <summary>接続する前に出ていた情報を取りに行き、<see cref="FeedClient.HistoryReceived"/> で知らせる。</summary>
     protected abstract Task FetchHistoryAsync(CancellationToken token);
 
+    public override void Refresh()
+    {
+        lock (_refresh)
+        {
+            if (_refresh.CurrentCount == 0) _refresh.Release();
+            // 前のネットワークで始めた接続の返事を待ち続けず、すぐに試し直す
+            _connecting?.Cancel();
+        }
+    }
+
     public override async Task RunAsync(CancellationToken token)
     {
         var failures = 0;
@@ -82,19 +109,30 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
             {
                 await StayConnectedAsync(token);
             }
-            catch (Exception e) when (!token.IsCancellationRequested)
+            catch (Exception e) when (!token.IsCancellationRequested && !IsFatal(e))
             {
                 Trace.WriteLine($"{Source}: {e.Message}");
             }
             token.ThrowIfCancellationRequested();
             OnState(FeedState.Disconnected);
-            // 1回目はすぐに、続けて失敗したら間隔を延ばしてつなぎ直す。
+            // 安定していた接続が切れたら、すぐにつなぎ直す。続けて失敗したら間隔を延ばす。
             // つながった直後に切られるのが続くときも、配信元に負担をかけないよう間隔を延ばす
-            if (Stopwatch.GetElapsedTime(startedAt) > StableConnection) failures = 0;
-            var delay = TimeSpan.FromSeconds(Math.Min(MaxRetryDelay.TotalSeconds, Math.Pow(2, failures++)));
-            await Task.Delay(delay, token);
+            var wasStable = Stopwatch.GetElapsedTime(startedAt) > StableConnection;
+            if (wasStable) failures = 0;
+            var delay = wasStable ? FirstRetryDelay : TimeSpan.FromSeconds(Math.Min(MaxRetryDelay.TotalSeconds, Math.Pow(2, failures++)));
+            if (delay > TimeSpan.Zero) await WaitBeforeRetryAsync(delay, token);
         }
     }
+
+    /// <summary>次につなぎ直すまで待つ。<see cref="Refresh"/> が呼ばれたら、待つのをやめる。</summary>
+    protected virtual Task WaitBeforeRetryAsync(TimeSpan delay, CancellationToken token) => _refresh.WaitAsync(delay, token);
+
+    /// <summary>つなぎ直しても直らない失敗か。そうなら受信を終える。</summary>
+    protected virtual bool IsFatal(Exception e) => false;
+
+    /// <summary>接続先を決め、認証など接続に必要な設定をする。</summary>
+    protected virtual Task<Uri> PrepareAsync(ClientWebSocketOptions options, CancellationToken token) =>
+        Task.FromResult(socketUri ?? throw new InvalidOperationException("接続先が決まっていません"));
 
     /// <summary>接続が切れるまで受信を続ける。</summary>
     private async Task StayConnectedAsync(CancellationToken token)
@@ -111,18 +149,20 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
                 ClientWebSocket? next = null;
                 while (next is null)
                 {
-                    if (await Task.WhenAny(receiving, Task.Delay(ConnectionLifetime, token)) == receiving)
+                    if (!await WaitForRenewalAsync(receiving, token))
                     {
                         await receiving;
                         return;
                     }
                     token.ThrowIfCancellationRequested();
+                    // 今の接続を閉じて、つなぎ直しに任せる
+                    if (!AllowsOverlap) return;
                     try
                     {
                         // 新しい方がつながってから古い方を閉じ、受信の空白を作らない
                         next = await ConnectAsync(token);
                     }
-                    catch (Exception e) when (!token.IsCancellationRequested)
+                    catch (Exception e) when (!token.IsCancellationRequested && !IsFatal(e))
                     {
                         // 切り替えに失敗しても、今の接続が生きている限りそのまま使う
                         Trace.WriteLine($"{Source}: 切り替えを見送りました: {e.Message}");
@@ -138,6 +178,16 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
         }
     }
 
+    /// <summary>接続を切り替える時期が来たら true、その前に受信が終わったら false。</summary>
+    private async Task<bool> WaitForRenewalAsync(Task receiving, CancellationToken token)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var isFinished = await Task.WhenAny(receiving, _refresh.WaitAsync(ConnectionLifetime, stop.Token)) == receiving;
+        // 残った待ち受けが、次の合図を横取りしないようにする
+        stop.Cancel();
+        return !isFinished;
+    }
+
     private static void Discard(ClientWebSocket socket, Task receiving)
     {
         socket.Dispose();
@@ -150,12 +200,18 @@ public abstract class SocketFeedClient(FeedSource source, Uri socketUri) : FeedC
         var socket = new ClientWebSocket();
         try
         {
-            // 応答のない接続 (スリープ復帰後など) を早く見つけて再接続する
-            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-            socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(15);
+            (socket.Options.KeepAliveInterval, socket.Options.KeepAliveTimeout) = KeepAlive;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(ConnectTimeout);
-            await socket.ConnectAsync(socketUri, timeout.Token);
+            lock (_refresh) _connecting = timeout;
+            try
+            {
+                await socket.ConnectAsync(await PrepareAsync(socket.Options, timeout.Token), timeout.Token);
+            }
+            finally
+            {
+                lock (_refresh) _connecting = null;
+            }
             return socket;
         }
         catch
@@ -226,9 +282,11 @@ public sealed class P2pQuakeClient(Uri socketUri, Uri apiBaseUri) : SocketFeedCl
 
 /// <summary>
 /// Wolfx Project (https://wolfx.jp/) の全種類をまとめた配信。
-/// 予報を含むすべての緊急地震速報と、津波警報・注意報、南海トラフ地震臨時情報など。
+/// 予報を含むすべての緊急地震速報と、地震情報、津波警報・注意報、南海トラフ地震臨時情報など。
 /// </summary>
-public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, TimeProvider time) : SocketFeedClient(FeedSource.Wolfx, socketUri)
+/// <param name="hasReport">この地震情報を、ほかの配信元からすでに受け取っているか。別のスレッドから呼ばれる。</param>
+public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, Func<QuakeReportType, DateTimeOffset, DateTimeOffset?, bool> hasReport, TimeProvider time)
+    : SocketFeedClient(FeedSource.Wolfx, socketUri)
 {
     public static readonly Uri DefaultSocketUri = new("wss://ws-api.wolfx.jp/all_eew");
     public static readonly Uri DefaultApiBaseUri = new("https://api.wolfx.jp/");
@@ -256,6 +314,9 @@ public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, TimeProvider time
             case "jma_special_eq":
                 return [.. WolfxParser.ParseSpecials(root)];
             case "jma_eqlist":
+                // この一覧には各地の震度がないので、P2P地震情報からまだ届いていなければ、くわしいデータを取りに行く
+                var head = WolfxParser.ParseListHead(root);
+                if (!IsReceived(head)) RequestQuakes(head);
                 return [new QuakeHint()];
             default:
                 // 中国の地震情報など、使わない種類
@@ -282,6 +343,88 @@ public sealed class WolfxClient(Uri socketUri, Uri apiBaseUri, TimeProvider time
         catch (Exception e) when (!token.IsCancellationRequested && IsFetchFailure(e))
         {
             Trace.WriteLine($"{Source}: {path} を取得できませんでした: {e.Message}");
+        }
+    }
+
+    /// <summary>くわしいデータに反映されるのを待って確かめ直す間隔。</summary>
+    public IReadOnlyList<TimeSpan> QuakeRetryDelays { get; init; } = [.. new[] { 0, 1, 1.5, 2, 3, 5, 10 }.Select(TimeSpan.FromSeconds)];
+
+    private readonly SemaphoreSlim _quakeRequest = new(1, 1);
+    private EntityTagHeaderValue? _quakeTag;
+    private readonly Lock _lock = new();
+    private bool _isQuakeRequested;
+    /// <summary>更新の知らせにあった地震。くわしいデータにこれが入るまで確かめ直す。</summary>
+    private (QuakeReportType Type, DateTimeOffset OccurredAt)? _wanted;
+
+    private bool IsReceived((QuakeReportType Type, DateTimeOffset OccurredAt)? quake) =>
+        quake is { } q && hasReport(q.Type, q.OccurredAt, null);
+
+    /// <summary>各地の震度を含む地震情報のうち、ほかの配信元から届いていないものを取りに行く。どのスレッドから呼んでもよい。</summary>
+    public void RequestQuakes() => RequestQuakes(null);
+
+    private void RequestQuakes((QuakeReportType, DateTimeOffset)? wanted)
+    {
+        lock (_lock) (_isQuakeRequested, _wanted) = (true, wanted ?? _wanted);
+        _ = Task.Run(LoadQuakesAsync);
+    }
+
+    private async Task LoadQuakesAsync()
+    {
+        // 取りに行っている間に次の合図が来たら、終わってからもう一度確かめる
+        if (!await _quakeRequest.WaitAsync(0)) return;
+        try
+        {
+            while (true)
+            {
+                (QuakeReportType, DateTimeOffset)? wanted;
+                lock (_lock)
+                {
+                    if (!_isQuakeRequested) return;
+                    (wanted, _isQuakeRequested, _wanted) = (_wanted, false, null);
+                }
+                foreach (var delay in QuakeRetryDelays)
+                {
+                    await Task.Delay(delay);
+                    // 待っている間にほかの配信元から届いたら、もう要らない
+                    if (IsReceived(wanted) || await TryLoadQuakesAsync(wanted)) break;
+                }
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // 受信を終えた
+        }
+        finally
+        {
+            _quakeRequest.Release();
+        }
+        // 終わる直前に来た要求を取りこぼさない
+        bool isRequested;
+        lock (_lock) isRequested = _isQuakeRequested;
+        if (isRequested) await LoadQuakesAsync();
+    }
+
+    /// <returns>取得できて、<paramref name="wanted"/> の地震が入っていれば true。</returns>
+    private async Task<bool> TryLoadQuakesAsync((QuakeReportType Type, DateTimeOffset OccurredAt)? wanted)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(apiBaseUri, "jma_earthquake_detail.json"));
+            if (_quakeTag is { } tag) request.Headers.IfNoneMatch.Add(tag);
+            using var response = await Http.SendAsync(request);
+            if (response.StatusCode == HttpStatusCode.NotModified) return wanted is null;
+            response.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var quakes = WolfxParser.ParseQuakes(document.RootElement).ToList();
+            _quakeTag = response.Headers.ETag;
+            var missing = quakes.Where(q => !hasReport(q.Type, q.OccurredAt, q.IssuedAt)).ToList();
+            if (missing.Count > 0) OnHistory(missing, ServerNow ?? ServerTime(response));
+            return wanted is not { } w || quakes.Any(q => q.Type == w.Type && q.OccurredAt == w.OccurredAt);
+        }
+        catch (Exception e) when (IsFetchFailure(e) && e is not ObjectDisposedException)
+        {
+            Trace.WriteLine($"{Source}: 地震情報を取得できませんでした: {e.Message}");
+            return false;
         }
     }
 }

@@ -112,8 +112,15 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         {
             if (CoastCatalog.Default.Find(coast.Name) is not { } shape) continue;
             using var pen = new Pen(NoticeText.MapColor(coast.Grade).Back, width) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var land = new SolidBrush(Land);
             foreach (var line in shape.Lines)
-                if (line.Length > 1 && Overlaps(line)) g.DrawLines(pen, Array.ConvertAll(line, p => Point(new GeoPoint(p.Y, p.X))));
+            {
+                if (line.Length < 2 || !Overlaps(line)) continue;
+                var points = Array.ConvertAll(line, p => Point(new GeoPoint(p.Y, p.X)));
+                // 北方領土は震度の区域にないので、海岸線だけが浮かないように島の形を塗る
+                if (line.Length > 3 && line[0] == line[^1]) g.FillPolygon(land, points);
+                g.DrawLines(pen, points);
+            }
         }
     }
 

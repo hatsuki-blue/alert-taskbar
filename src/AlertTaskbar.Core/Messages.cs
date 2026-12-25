@@ -39,6 +39,8 @@ public enum EewArrival
     Arrived,
     /// <summary>到達時刻の予想なし (近くで観測された揺れから震度を予想する PLUM 法)。</summary>
     NoEstimate,
+    /// <summary>配信元が到達時刻を伝えていない (AXIS)。気象庁の予想がないという意味ではない。</summary>
+    Unstated,
 }
 
 public sealed record EewArea(string Pref, string Name, int ScaleFrom, int ScaleTo, EewArrival Arrival, DateTimeOffset? ArrivalTime)
@@ -48,7 +50,7 @@ public sealed record EewArea(string Pref, string Name, int ScaleFrom, int ScaleT
     public int PeakScale => Intensity.IsKnown(ScaleTo) ? ScaleTo : ScaleFrom;
 }
 
-public enum FeedSource { P2pQuake, Wolfx, Jma }
+public enum FeedSource { P2pQuake, Wolfx, Jma, Axis }
 
 /// <summary>緊急地震速報。P2P地震情報 (code 556) は警報だけ、Wolfx は予報も含む。</summary>
 /// <param name="Serial">報番号。配信元によって数え方が違うので、同じ配信元の中でだけ比べられる。</param>

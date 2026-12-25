@@ -78,6 +78,70 @@ public static class WolfxParser
         }
     }
 
+    /// <summary>地震の一覧 (jma_eqlist) の、いちばん新しい地震の発表の種類と発生時刻。</summary>
+    public static (QuakeReportType Type, DateTimeOffset OccurredAt)? ParseListHead(JsonElement root)
+    {
+        var first = MessageParser.Child(root, "No1");
+        return JmaParser.QuakeTypeOf(MessageParser.Text(first, "Title")) is { } type && MessageParser.Time(first, "time") is { } occurredAt
+            ? (type, occurredAt)
+            : null;
+    }
+
+    /// <summary>各地の震度を含む地震情報 (jma_earthquake_detail)。新しい地震から順に、一覧に載せる数だけ。</summary>
+    public static IEnumerable<QuakeReport> ParseQuakes(JsonElement root)
+    {
+        foreach (var e in MessageParser.Items(root, "events").Take(QuakeMonitor.MaxRecords))
+        {
+            var hypocenters = MessageParser.Items(e, "hypocenters").ToList();
+            foreach (var r in MessageParser.Items(e, "reports"))
+            {
+                // 長周期地震動や震源の更新など、使わない種類の発表もある
+                if (MessageParser.Text(r, "product") is not ("VXSE51" or "VXSE52" or "VXSE53") || MessageParser.Text(r, "status") == "cancelled" ||
+                    JmaParser.QuakeTypeOf(MessageParser.Text(r, "title")) is not { } type ||
+                    MessageParser.IsoTime(r, "issuedAt") is not { } issuedAt ||
+                    (MessageParser.IsoTime(r, "arrivalTime") ?? MessageParser.IsoTime(r, "originTime")) is not { } occurredAt) continue;
+
+                var observation = MessageParser.Child(r, "observation");
+                yield return new QuakeReport("wolfx-" + MessageParser.Text(r, "id"), issuedAt, type, issuedAt, occurredAt,
+                    MessageParser.Number(r, "hypocenter") is { } index && index >= 0 && index < hypocenters.Count
+                        ? ParseHypocenter(hypocenters[(int)index], MessageParser.Number(r, "magnitude")) : Hypocenter.None,
+                    Intensity.Parse(MessageParser.Text(observation, "maxIntensity")),
+                    ParseTsunamiComment(MessageParser.Text(MessageParser.Child(r, "comments"), "forecast")), ParsePoints(observation));
+            }
+        }
+    }
+
+    private static Hypocenter ParseHypocenter(JsonElement h, double? magnitude) => new(MessageParser.Text(h, "name"),
+        MessageParser.Number(h, "latitude"), MessageParser.Number(h, "longitude"),
+        MessageParser.Number(h, "depth") is { } depth and >= 0 and < 1000 ? (int)depth : null, magnitude is >= 0 ? magnitude : null);
+
+    /// <summary>観測点ごとの震度。都道府県・区域・市区町村は、それぞれの一覧の何番目かで結び付いている。</summary>
+    private static IReadOnlyList<ObservedPoint> ParsePoints(JsonElement observation)
+    {
+        var prefs = MessageParser.Items(observation, "prefs").Select(p => MessageParser.Text(p, "name")).ToList();
+        var areas = MessageParser.Items(observation, "areas")
+            .Select(a => (Name: MessageParser.Text(a, "name"), Pref: NameAt(prefs, a, "pref"), Scale: Intensity.Parse(MessageParser.Text(a, "int")))).ToList();
+        var areaPrefs = areas.Select(a => a.Pref).ToList();
+        var cities = MessageParser.Items(observation, "cities").ToList();
+        // 震度速報には区域ごとの震度しかない
+        var points = cities.Count == 0
+            ? areas.Select(a => new ObservedPoint(a.Pref, a.Name, true, a.Scale))
+            : cities.SelectMany(c => MessageParser.Items(c, "stations").Select(s => new ObservedPoint(NameAt(areaPrefs, c, "area"),
+                MessageParser.Text(s, "name").TrimEnd('＊', '*'), false, Intensity.Parse(MessageParser.Text(s, "int")))));
+        return [.. points.Where(p => p.Scale > 0)];
+
+        static string NameAt(List<string> names, JsonElement e, string key) =>
+            MessageParser.Number(e, key) is { } i && i >= 0 && i < names.Count ? names[(int)i] : "";
+    }
+
+    /// <summary>気象庁の定型文を、P2P地震情報と同じ表し方にする。</summary>
+    private static string ParseTsunamiComment(string text) =>
+        text.Contains("津波警報等") ? "Warning"
+        : text.Contains("海面変動") ? "NonEffective"
+        : text.Contains("津波の心配はありません") ? "None"
+        : text.Contains("今後の情報に注意") ? "Checking"
+        : "Unknown";
+
     private static Hypocenter ParseHypocenter(JsonElement root)
     {
         double? Within(string key, double limit) =>

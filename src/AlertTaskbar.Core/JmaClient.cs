@@ -10,14 +10,16 @@ namespace AlertTaskbar.Core;
 /// 緊急地震速報は公開されていない。
 /// </summary>
 /// <param name="hasReport">この地震情報を、ほかの配信元からすでに受け取っているか。別のスレッドから呼ばれる。</param>
-public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset, DateTimeOffset, bool> hasReport, TimeProvider time) : FeedClient(FeedSource.Jma)
+public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset, DateTimeOffset?, bool> hasReport, TimeProvider time) : FeedClient(FeedSource.Jma)
 {
     public static readonly Uri DefaultBaseUri = new("https://www.jma.go.jp/bosai/");
 
-    /// <summary>気象庁のサーバーが一覧をキャッシュする時間 (60秒) に合わせる。</summary>
+    /// <summary>ふだんの確認の間隔。気象庁のサーバーが一覧をキャッシュする時間 (60秒) に合わせる。</summary>
     public TimeSpan Interval { get; init; } = TimeSpan.FromSeconds(60);
     /// <summary>地震が起きた直後の確認の間隔。</summary>
     public TimeSpan HurryInterval { get; init; } = TimeSpan.FromSeconds(15);
+    /// <summary>キャッシュが切れる時刻が分かるときに、それを待つ最短の時間。</summary>
+    public TimeSpan MinInterval { get; init; } = TimeSpan.FromSeconds(3);
     /// <summary>起動直後は、まずほかの配信元の履歴を待ち、足りないものだけを取りに行く。</summary>
     public TimeSpan StartDelay { get; init; } = TimeSpan.FromSeconds(4);
 
@@ -26,8 +28,11 @@ public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset,
     private const int MaxQuakes = 15;
     private const int MaxAttempts = 3;
 
-    private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly SemaphoreSlim _quakeWake = new(0, 1), _tsunamiWake = new(0, 1);
+    private readonly Lock _lock = new();
     private long? _hurrySince;
+    /// <summary>一覧ごとの、直近の確認が成功したか。</summary>
+    private readonly Dictionary<string, bool> _results = [];
     /// <summary>一覧ごとの、処理し終えた版の印 (ETag)。変わっていなければ中身は送られてこない。</summary>
     private readonly ConcurrentDictionary<string, EntityTagHeaderValue> _tags = [];
     /// <summary>くわしい内容の取得に失敗した回数。成功したものは <see cref="MaxAttempts"/> にして、二度と取りに行かない。</summary>
@@ -36,46 +41,74 @@ public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset,
     /// <summary>地震が起きたようなので、しばらく短い間隔で確認する。どのスレッドから呼んでもよい。</summary>
     public void Hurry()
     {
-        lock (_wake)
+        lock (_lock)
         {
             var isHurrying = IsHurrying;
             _hurrySince = time.GetTimestamp();
-            if (!isHurrying && _wake.CurrentCount == 0) _wake.Release();
+            if (!isHurrying) Refresh();
         }
     }
 
-    private bool IsHurrying => _hurrySince is { } since && time.GetElapsedTime(since) < HurryTime;
+    public override void Refresh()
+    {
+        lock (_lock)
+        {
+            if (_quakeWake.CurrentCount == 0) _quakeWake.Release();
+            if (_tsunamiWake.CurrentCount == 0) _tsunamiWake.Release();
+        }
+    }
+
+    private bool IsHurrying
+    {
+        get
+        {
+            lock (_lock) return _hurrySince is { } since && time.GetElapsedTime(since) < HurryTime;
+        }
+    }
 
     public override async Task RunAsync(CancellationToken token)
     {
         OnState(FeedState.Connecting);
         await Task.Delay(StartDelay, token);
+        await Task.WhenAll(RepeatAsync("quake", PollQuakesAsync, _quakeWake, token), RepeatAsync("tsunami", PollTsunamiAsync, _tsunamiWake, token));
+    }
+
+    /// <summary>1つの一覧を確認し続ける。</summary>
+    /// <param name="poll">一覧を確認し、サーバーのキャッシュが切れるまでの時間を返す。</param>
+    private async Task RepeatAsync(string kind, Func<CancellationToken, Task<TimeSpan?>> poll, SemaphoreSlim wake, CancellationToken token)
+    {
         while (true)
         {
-            // 一方が失敗しても、もう一方は確認する
-            var results = await Task.WhenAll(TryAsync(PollQuakesAsync, token), TryAsync(PollTsunamiAsync, token));
-            OnState(results.All(ok => ok) ? FeedState.Connected : FeedState.Disconnected);
-            bool isHurrying;
-            lock (_wake) isHurrying = IsHurrying;
-            await _wake.WaitAsync(isHurrying ? HurryInterval : Interval, token);
+            TimeSpan? freshIn = null;
+            var succeeded = false;
+            try
+            {
+                freshIn = await poll(token);
+                succeeded = true;
+            }
+            catch (Exception e) when (!token.IsCancellationRequested)
+            {
+                Trace.WriteLine($"{Source}: {e.Message}");
+            }
+            Report(kind, succeeded);
+
+            // キャッシュが切れた直後に確認すると、同じ回数でもいちばん早く新しい発表に気づける
+            var interval = IsHurrying ? HurryInterval : Interval;
+            if (freshIn + TimeSpan.FromSeconds(0.5) is { } wait && wait < interval) interval = wait > MinInterval ? wait : MinInterval;
+            await wake.WaitAsync(interval, token);
         }
     }
 
-    private async Task<bool> TryAsync(Func<CancellationToken, Task> poll, CancellationToken token)
+    private void Report(string kind, bool succeeded)
     {
-        try
+        lock (_lock)
         {
-            await poll(token);
-            return true;
-        }
-        catch (Exception e) when (!token.IsCancellationRequested)
-        {
-            Trace.WriteLine($"{Source}: {e.Message}");
-            return false;
+            _results[kind] = succeeded;
+            OnState(_results.Values.All(ok => ok) ? FeedState.Connected : FeedState.Disconnected);
         }
     }
 
-    private Task PollQuakesAsync(CancellationToken token) => PollAsync("quake", entries =>
+    private Task<TimeSpan?> PollQuakesAsync(CancellationToken token) => PollAsync("quake", entries =>
     [
         // 臨時情報は、種類ごとに最新のものだけでよい
         .. entries.Where(e => e.SpecialKind is not null).GroupBy(e => e.SpecialKind).Select(g => g.MaxBy(e => e.IssuedAt)!),
@@ -84,16 +117,18 @@ public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset,
     ], (entry, json) => entry.SpecialKind is null ? JmaParser.ParseQuake(entry, json) : JmaParser.ParseSpecial(entry, json), token);
 
     // 津波の発表には毎回すべての予報区が入っているので、最新の1件だけでよい
-    private Task PollTsunamiAsync(CancellationToken token) => PollAsync("tsunami", entries =>
+    private Task<TimeSpan?> PollTsunamiAsync(CancellationToken token) => PollAsync("tsunami", entries =>
         entries.Where(e => e.IsTsunamiWarning).MaxBy(e => e.IssuedAt) is { } latest ? [latest] : [], JmaParser.ParseTsunami, token);
 
-    private async Task PollAsync(string kind, Func<IReadOnlyList<JmaEntry>, IReadOnlyList<JmaEntry>> choose,
+    /// <returns>サーバーのキャッシュが切れて、一覧が更新されうるまでの時間。</returns>
+    private async Task<TimeSpan?> PollAsync(string kind, Func<IReadOnlyList<JmaEntry>, IReadOnlyList<JmaEntry>> choose,
         Func<JmaEntry, string, FeedMessage?> parse, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, $"{kind}/data/list.json"));
         if (_tags.TryGetValue(kind, out var tag)) request.Headers.IfNoneMatch.Add(tag);
         using var response = await Http.SendAsync(request, token);
-        if (response.StatusCode == HttpStatusCode.NotModified) return;
+        var freshIn = response.Headers.CacheControl?.MaxAge - (response.Headers.Age ?? TimeSpan.Zero);
+        if (response.StatusCode == HttpStatusCode.NotModified) return freshIn;
         response.EnsureSuccessStatusCode();
 
         var now = ServerTime(response);
@@ -121,5 +156,6 @@ public sealed class JmaClient(Uri baseUri, Func<QuakeReportType, DateTimeOffset,
         // 取れなかったものがあれば、一覧が変わっていなくても次の確認でもう一度試す
         if (isComplete && response.Headers.ETag is { } etag) _tags[kind] = etag;
         else _tags.TryRemove(kind, out _);
+        return freshIn;
     }
 }

@@ -9,14 +9,7 @@ namespace AlertTaskbar.Core;
 /// <param name="IssuedAt">発表時刻 (秒まで)。P2P地震情報の発表時刻と同じ値になる。</param>
 public sealed record JmaEntry(string Path, string Title, DateTimeOffset IssuedAt, DateTimeOffset OccurredAt, bool IsCancelled, Hypocenter Hypocenter, int MaxScale)
 {
-    public QuakeReportType? QuakeType => Title switch
-    {
-        "震度速報" => QuakeReportType.ScalePrompt,
-        "震源に関する情報" => QuakeReportType.Destination,
-        "震源・震度情報" or "震源・震度に関する情報" => QuakeReportType.DetailScale,
-        "遠地地震に関する情報" => QuakeReportType.Foreign,
-        _ => null,
-    };
+    public QuakeReportType? QuakeType => JmaParser.QuakeTypeOf(Title);
 
     public SpecialKind? SpecialKind => JmaParser.SpecialKindOf(Path);
 
@@ -29,6 +22,16 @@ public static partial class JmaParser
 {
     [GeneratedRegex(@"^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+)?/?$")]
     private static partial Regex Coordinate();
+
+    /// <summary>気象庁の発表の題名から、地震情報の種類を決める。</summary>
+    internal static QuakeReportType? QuakeTypeOf(string title) => title switch
+    {
+        "震度速報" => QuakeReportType.ScalePrompt,
+        "震源に関する情報" => QuakeReportType.Destination,
+        "震源・震度情報" or "震源・震度に関する情報" => QuakeReportType.DetailScale,
+        "遠地地震に関する情報" => QuakeReportType.Foreign,
+        _ => null,
+    };
 
     /// <summary>電文の種類を表す記号から、臨時情報の種類を決める。定例の解説 (VYSE51, VYSE52) は対象外。</summary>
     internal static SpecialKind? SpecialKindOf(string product) =>
