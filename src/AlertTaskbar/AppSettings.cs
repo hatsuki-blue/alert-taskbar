@@ -15,6 +15,16 @@ internal enum StripPosition
     Custom = 3,
 }
 
+/// <summary>帯の横幅。高さはどれもタスクバーに収める。値は設定ファイルに保存されるので変えないこと。</summary>
+internal enum StripSize
+{
+    /// <summary>地図なし。</summary>
+    Small = 0,
+    Standard = 1,
+    /// <summary>地図を横に広くとる。</summary>
+    Large = 2,
+}
+
 /// <param name="FromRight">タスクバーの右端からの距離なら true、左端からなら false。</param>
 /// <param name="Distance">端までの距離 (96dpi 換算)。</param>
 internal sealed record StripPlacement(StripPosition Position, bool FromRight = false, double Distance = 0);
@@ -35,8 +45,9 @@ internal sealed record AppSettings
     public int NotifyScale { get; init; } = 30;
     public bool NotifyAllEew { get; init; }
     public bool PlaySound { get; init; } = true;
-    /// <summary>タスクバー上の表示に、地図と到達時間を含める。</summary>
-    public bool ShowStripMap { get; init; } = true;
+    public StripSize StripSize { get; init; } = StripSize.Large;
+    /// <summary>帯の地図の倍率 (ホイールで変える)。</summary>
+    public double StripMapZoom { get; init; } = 1;
     public StripPosition StripPosition { get; init; }
     public bool StripFromRight { get; init; }
     public double StripDistance { get; init; }
@@ -44,6 +55,10 @@ internal sealed record AppSettings
     /// <summary>1.0.0 にあった「位置の微調整」。読み込み時にドラッグ位置へ置き換える。</summary>
     [JsonPropertyName("StripOffset"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int LegacyStripOffset { get; init; }
+
+    /// <summary>1.2.0 にあった、地図を表示するかどうかの設定。</summary>
+    [JsonPropertyName("ShowStripMap"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LegacyShowStripMap { get; init; }
 
     [JsonIgnore]
     public StripPlacement Placement
@@ -59,7 +74,8 @@ internal sealed record AppSettings
             var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
             if (settings is { LegacyStripOffset: > 0 and var offset, StripPosition: StripPosition.Left })
                 settings = settings with { Placement = new StripPlacement(StripPosition.Custom, FromRight: false, offset) };
-            return settings with { LegacyStripOffset = 0 };
+            if (settings.LegacyShowStripMap == false) settings = settings with { StripSize = StripSize.Small };
+            return settings with { LegacyStripOffset = 0, LegacyShowStripMap = null };
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {

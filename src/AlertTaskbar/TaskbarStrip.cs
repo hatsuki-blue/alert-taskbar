@@ -16,12 +16,25 @@ internal sealed record StripContent(int BadgeScale, string Line1, string Line2, 
 /// </summary>
 internal sealed class TaskbarStrip : Form
 {
-    /// <summary>96dpi 換算の幅。地図ありの幅は、文章・到達時間・地図の合計。</summary>
-    private const int CompactWidth = 300, WideWidth = 560, SideWidth = 92, MapWidth = 156;
+    /// <summary>各欄の幅 (96dpi 換算)。高さは常にタスクバーに合わせる。</summary>
+    private sealed record StripLayout(StripSize Size, int TextWidth, int SideWidth, int MapWidth)
+    {
+        public int Width => TextWidth + SideWidth + MapWidth;
+    }
+
+    /// <summary>大きい順。</summary>
+    private static readonly StripLayout[] Layouts =
+    [
+        new(StripSize.Large, 330, 136, 340),
+        new(StripSize.Standard, 300, 124, 190),
+        new(StripSize.Small, 300, 0, 0),
+    ];
     private const int ChecksBeforeHiding = 3;
 
     private readonly MapView _map;
-    private bool _showMap;
+    private readonly System.Windows.Forms.Timer _zoomTimer = new() { Interval = 700 };
+    private StripSize _size;
+    private StripLayout _layout = Layouts[^1];
     private readonly System.Windows.Forms.Timer _placementTimer = new() { Interval = 500 };
     private readonly NativeMethods.WinEventProc _foregroundChanged;
     private readonly nint _hook;
@@ -48,6 +61,12 @@ internal sealed class TaskbarStrip : Form
         Text = Program.AppName;
 
         _placementTimer.Tick += (_, _) => UpdatePlacement();
+        // ホイールを回している間は保存せず、止まってから1回だけ知らせる
+        _zoomTimer.Tick += (_, _) =>
+        {
+            _zoomTimer.Stop();
+            ZoomChanged?.Invoke(_map.Zoom);
+        };
         // タスクバーをクリックすると帯の上に来てしまうため、前面のウィンドウが変わるたびに並べ直す
         // (OS からのコールバック内で例外を出すとアプリが落ちるので、処理はメッセージループに回す)
         _foregroundChanged = (_, _, _, _, _, _, _) => { if (IsHandleCreated) BeginInvoke(UpdatePlacement); };
@@ -78,12 +97,15 @@ internal sealed class TaskbarStrip : Form
         }
     }
 
-    /// <summary>地図と到達時間を表示しているか。タスクバーが狭いときは設定に関係なく省く。</summary>
-    public bool IsWide { get; private set; }
+    public event Action<double>? ZoomChanged;
 
-    public void Configure(StripPlacement placement, bool showMap)
+    /// <summary>地図と到達時間を表示しているか。画面が狭いときは設定より小さい表示になる。</summary>
+    public bool HasMap => _layout.MapWidth > 0;
+
+    public void Configure(StripPlacement placement, StripSize size, double zoom)
     {
-        (_placement, _showMap) = (placement, showMap);
+        (_placement, _size) = (placement, size);
+        _map.Zoom = Math.Clamp(zoom, MapView.MinZoom, MapView.MaxZoom);
         _placementTimer.Enabled = placement.Position != StripPosition.Hidden;
         UpdatePlacement();
     }
@@ -142,8 +164,9 @@ internal sealed class TaskbarStrip : Form
             right = trayRect.Left;
 
         var scale = DeviceDpi / 96f;
-        IsWide = _showMap && WideWidth * scale <= bar.Width * 0.7f;
-        var width = (int)((IsWide ? WideWidth : CompactWidth) * scale);
+        _layout = Layouts.First(l => l.Size == StripSize.Small ||
+            l.Size <= _size && l.Width * scale <= bar.Width * 0.7f);
+        var width = (int)(_layout.Width * scale);
         var margin = (int)(6 * scale);
         var x = _placement switch
         {
@@ -192,33 +215,34 @@ internal sealed class TaskbarStrip : Form
         var back = _content.Alert ?? Color.FromArgb(_hovered ? 28 : 1, isDarkBack ? Color.White : Color.Black);
 
         var inset = Math.Min(3 * scale, size.Height * 0.05f);
-        var body = new RectangleF(0, inset, size.Width - 1, size.Height - inset * 2);
+        // 限られた高さを使い切るため、上下の余白は最小限にする
+        var body = new RectangleF(0, scale, size.Width - 1, size.Height - 2 * scale);
         using (var path = Palette.RoundedRectangle(body, 5 * scale))
         using (var brush = new SolidBrush(back)) g.FillPath(brush, path);
 
-        var badgeHeight = Math.Min(30 * scale, body.Height * 0.86f);
-        var badge = new RectangleF(6 * scale, (size.Height - badgeHeight) / 2, badgeHeight * 1.2f, badgeHeight);
+        // 各部の大きさはタスクバーの高さから決めるので、「小さいタスクバー」でも重ならない
+        var badgeHeight = body.Height * 0.84f;
+        var badge = new RectangleF(5 * scale, (size.Height - badgeHeight) / 2, badgeHeight * 1.18f, badgeHeight);
         Palette.DrawBadge(g, badge, _content.BadgeScale);
 
-        var left = badge.Right + 7 * scale;
-        var right = size.Width - 4 * scale;
-        if (IsWide)
+        var right = size.Width - 2 * scale;
+        if (HasMap)
         {
-            var map = Rectangle.Round(new RectangleF(right - MapWidth * scale, body.Top + 2 * scale, MapWidth * scale, body.Height - 4 * scale));
+            var map = Rectangle.Round(new RectangleF(right - _layout.MapWidth * scale, body.Top, _layout.MapWidth * scale, body.Height));
             if (_content.Map is { } scene) DrawMap(g, map, scale, scene);
-            right = map.Left - 6 * scale;
+            right = map.Left - 5 * scale;
             if (_content.Side is { } side)
             {
-                DrawSide(g, new RectangleF(right - SideWidth * scale, 0, SideWidth * scale, size.Height), scale, side, text, sub);
-                right -= (SideWidth + 4) * scale;
+                DrawSide(g, new RectangleF(right - _layout.SideWidth * scale, body.Top, _layout.SideWidth * scale, body.Height), side, text, sub);
+                right -= (_layout.SideWidth + 4) * scale;
             }
         }
-        var width = right - left;
-        var lineHeight = Math.Min(17 * scale, body.Height / 2);
-        var top = size.Height / 2f - lineHeight;
-        // 「小さいタスクバー」でも2行が重ならないよう、行の高さに合わせて文字を縮める
-        using var font1 = Palette.Font(lineHeight * 0.735f, FontStyle.Bold);
-        using var font2 = Palette.Font(lineHeight * 0.68f);
+
+        var left = badge.Right + 6 * scale;
+        var lineHeight = body.Height * 0.47f;
+        var top = (size.Height - lineHeight * 2) / 2;
+        using var font1 = Palette.Font(lineHeight * 0.7f, FontStyle.Bold);
+        using var font2 = Palette.Font(lineHeight * 0.62f);
         using var brush1 = new SolidBrush(_content.IsWarning ? (isDarkBack ? Palette.Warning : Color.FromArgb(0xB0, 0x50, 0x00)) : text);
         using var brush2 = new SolidBrush(sub);
         using var format = new StringFormat(StringFormatFlags.NoWrap)
@@ -226,8 +250,18 @@ internal sealed class TaskbarStrip : Form
             Trimming = StringTrimming.EllipsisCharacter,
             LineAlignment = StringAlignment.Center,
         };
-        g.DrawString(_content.Line1, font1, brush1, new RectangleF(left, top, width, lineHeight), format);
-        g.DrawString(_content.Line2, font2, brush2, new RectangleF(left, top + lineHeight, width, lineHeight), format);
+        g.DrawString(_content.Line1, font1, brush1, new RectangleF(left, top, right - left, lineHeight), format);
+        g.DrawString(_content.Line2, font2, brush2, new RectangleF(left, top + lineHeight, right - left, lineHeight), format);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (!HasMap || _dragging) return;
+        _map.Zoom = Math.Clamp(_map.Zoom * Math.Pow(1.25, e.Delta / 120.0), MapView.MinZoom, MapView.MaxZoom);
+        Render();
+        _zoomTimer.Stop();
+        _zoomTimer.Start();
     }
 
     private void DrawMap(Graphics g, Rectangle bounds, float scale, MapScene scene)
@@ -241,17 +275,15 @@ internal sealed class TaskbarStrip : Form
         g.DrawPath(frame, clip);
     }
 
-    private static void DrawSide(Graphics g, RectangleF bounds, float scale, (string Caption, string Value) side, Color text, Color sub)
+    private static void DrawSide(Graphics g, RectangleF bounds, (string Caption, string Value) side, Color text, Color sub)
     {
-        var height = Math.Min(40 * scale, bounds.Height * 0.86f);
-        var top = bounds.Y + (bounds.Height - height) / 2;
-        using var caption = Palette.Font(height * 0.27f);
-        using var value = Palette.Font(height * 0.47f, FontStyle.Bold);
+        using var caption = Palette.Font(bounds.Height * 0.235f);
+        using var value = Palette.Font(bounds.Height * 0.56f, FontStyle.Bold);
         using var captionBrush = new SolidBrush(sub);
         using var valueBrush = new SolidBrush(text);
         using var format = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(side.Caption, caption, captionBrush, new RectangleF(bounds.X, top, bounds.Width, height * 0.36f), format);
-        g.DrawString(side.Value, value, valueBrush, new RectangleF(bounds.X, top + height * 0.36f, bounds.Width, height * 0.64f), format);
+        g.DrawString(side.Caption, caption, captionBrush, new RectangleF(bounds.X, bounds.Y, bounds.Width, bounds.Height * 0.32f), format);
+        g.DrawString(side.Value, value, valueBrush, new RectangleF(bounds.X, bounds.Y + bounds.Height * 0.29f, bounds.Width, bounds.Height * 0.71f), format);
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -334,6 +366,7 @@ internal sealed class TaskbarStrip : Form
         if (disposing)
         {
             _placementTimer.Dispose();
+            _zoomTimer.Dispose();
             _map.Dispose();
             if (_hook != 0) NativeMethods.UnhookWinEvent(_hook);
         }

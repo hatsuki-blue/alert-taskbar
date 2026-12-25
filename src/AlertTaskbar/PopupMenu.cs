@@ -6,7 +6,7 @@ namespace AlertTaskbar;
 /// </summary>
 internal static class PopupMenu
 {
-    public readonly record struct Item(string? Text, Action? Action = null)
+    public readonly record struct Item(string? Text, Action? Action = null, bool Checked = false)
     {
         public static readonly Item Separator = new(null);
     }
@@ -19,7 +19,7 @@ internal static class PopupMenu
         {
             for (var i = 0; i < items.Count; i++)
             {
-                if (items[i].Text is { } text) NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, i + 1, text);
+                if (items[i].Text is { } text) NativeMethods.AppendMenu(menu, items[i].Checked ? NativeMethods.MF_CHECKED : NativeMethods.MF_STRING, i + 1, text);
                 else NativeMethods.AppendMenu(menu, NativeMethods.MF_SEPARATOR, 0, null);
             }
             // 前面にしておかないと、メニューの外をクリックしても閉じない (TrackPopupMenu の仕様)

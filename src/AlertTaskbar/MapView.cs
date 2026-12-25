@@ -21,15 +21,22 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     private static readonly Color Sea = Color.FromArgb(0x12, 0x1C, 0x2A), Land = Color.FromArgb(0x3C, 0x42, 0x4B),
         Border = Color.FromArgb(0x5A, 0x61, 0x6C), SWave = Color.FromArgb(0xFF, 0x5A, 0x3C), PWave = Color.FromArgb(0x6C, 0xC5, 0xFF);
 
+    public const double MinZoom = 0.4, MaxZoom = 8;
+
+    /// <summary>利用者がホイールで決めた倍率。警報中は現在地と震源が必ず入るよう、使わない。</summary>
+    public double Zoom { get; set; } = 1;
+
     private Bitmap? _base;
     private MapProjection? _projection;
-    private (Size Size, GeoPoint? Epicenter, Municipality? Home, int AreasHash)? _baseKey;
+    private (Size Size, GeoPoint? Epicenter, Municipality? Home, int AreasHash, double Zoom)? _baseKey;
 
     public void Draw(Graphics g, Rectangle bounds, float scale, MapScene scene)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         var epicenter = IsOnMap(scene.Epicenter) ? scene.Epicenter : null;
         PrepareBase(bounds.Size, scale, scene, epicenter);
+        // 小さな地図では、印や線も地図の高さに合わせて細くする
+        var mark = compact ? scale * Math.Clamp(bounds.Height / scale / 80, 0.35f, 1) : scale;
 
         var state = g.Save();
         g.ResetTransform();
@@ -41,12 +48,12 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
 
         if (scene is { Wave: { } wave, SinceOrigin: { } elapsed })
         {
-            DrawWave(g, wave.Epicenter, wave.PWaveRadiusKm(elapsed), PWave, (compact ? 1.1f : 1.6f) * scale, fillAlpha: 0);
-            DrawWave(g, wave.Epicenter, wave.SWaveRadiusKm(elapsed), SWave, (compact ? 1.8f : 2.6f) * scale, fillAlpha: compact ? 70 : 46);
+            DrawWave(g, wave.Epicenter, wave.PWaveRadiusKm(elapsed), PWave, Math.Max(1.1f * scale, 1.6f * mark), fillAlpha: 0);
+            DrawWave(g, wave.Epicenter, wave.SWaveRadiusKm(elapsed), SWave, Math.Max(1.8f * scale, 2.6f * mark), fillAlpha: compact ? 70 : 46);
         }
-        if (epicenter is { } source) DrawEpicenter(g, Point(source), compact ? scale * 0.55f : scale);
+        if (epicenter is { } source) DrawEpicenter(g, Point(source), mark);
         if (scene.Home is { } home)
-            DrawHome(g, Point(home.Location), epicenter is { } from ? Point(from) : null, scale, bounds.Size, home.Name, scene.HomeNote);
+            DrawHome(g, Point(home.Location), epicenter is { } from ? Point(from) : null, compact ? mark : scale, bounds.Size, home.Name, scene.HomeNote);
         if (!compact) DrawLegend(g, bounds.Size, scale, scene.Wave is not null, epicenter is not null, scene.Epicenter is not null);
         g.Restore(state);
     }
@@ -63,11 +70,12 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     {
         var hash = new HashCode();
         foreach (var (area, intensity) in scene.Areas) hash.Add((area.Name, intensity));
-        var key = (size, epicenter, scene.Home, hash.ToHashCode());
+        var zoom = scene.Wave is null ? Zoom : 1;
+        var key = (size, epicenter, scene.Home, hash.ToHashCode(), zoom);
         if (_base is not null && _baseKey == key) return;
 
         _projection = MapProjection.Fit(PointsToShow(scene, epicenter), size.Width, size.Height,
-            (compact ? 9 : 26) * scale, compact ? 0.8 : 2.2);
+            compact ? size.Height * 0.16 : 26 * scale, compact ? 0.45 : 2.2, zoom, epicenter);
         _base?.Dispose();
         _base = new Bitmap(size.Width, size.Height);
         _baseKey = key;
@@ -103,22 +111,25 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     private List<GeoPoint> PointsToShow(MapScene scene, GeoPoint? epicenter)
     {
         var points = new List<GeoPoint>();
+        // 警報の対象に入っていれば、どれだけ離れていても現在地を入れる
+        var isHomeTargeted = scene.Home is { } h && catalog.FindArea(h.Area) is { } homeArea && scene.Areas.ContainsKey(homeArea);
         if (epicenter is { } source)
         {
             points.Add(source);
             // 小さな地図では、震源と現在地が離れて見えることを優先する
-            if (compact && scene.Home is { } near && Geo.DistanceKm(source, near.Location) < MaxHomeDistanceKm) return [source, near.Location];
+            if (compact && scene.Home is { } near && (isHomeTargeted || Geo.DistanceKm(source, near.Location) < MaxHomeDistanceKm))
+                return [source, near.Location];
         }
         // 広い範囲で弱く揺れた地震では、強く揺れた区域だけに合わせて拡大する
         var strongest = scene.Areas.Values.DefaultIfEmpty(0).Max();
         foreach (var (area, intensity) in scene.Areas)
         {
-            if (intensity < strongest - 15) continue;
+            if (intensity < strongest - (compact ? 5 : 15)) continue;
             var ring = area.Rings[0];
             points.Add(new GeoPoint(ring.Min(p => p.Y), ring.Min(p => p.X)));
             points.Add(new GeoPoint(ring.Max(p => p.Y), ring.Max(p => p.X)));
         }
-        if (scene.Home is { } home && (points.Count == 0 || points.Min(p => Geo.DistanceKm(p, home.Location)) < MaxHomeDistanceKm))
+        if (scene.Home is { } home && (points.Count == 0 || isHomeTargeted || points.Min(p => Geo.DistanceKm(p, home.Location)) < MaxHomeDistanceKm))
             points.Add(home.Location);
         // 何も分からなければ日本全体を出す
         if (points.Count == 0) points.AddRange([new GeoPoint(30.5, 129), new GeoPoint(45.6, 146)]);
@@ -155,9 +166,13 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     {
         // 地図の外なら出さない
         if (p.X < 0 || p.Y < 0 || p.X > size.Width || p.Y > size.Height) return;
-        var r = (compact ? 3.6f : 6) * scale;
-        using (var outer = new SolidBrush(Color.White)) g.FillEllipse(outer, p.X - r, p.Y - r, r * 2, r * 2);
-        using (var inner = new SolidBrush(Color.FromArgb(0x1F, 0x7A, 0xE0))) g.FillEllipse(inner, p.X - r * 0.62f, p.Y - r * 0.62f, r * 1.24f, r * 1.24f);
+        var r = 6 * scale;
+        // 震度のどの色の上でも見分けられるよう、黒縁・白・濃い青の三重にする
+        foreach (var (color, ratio) in new[] { (Color.FromArgb(0x10, 0x14, 0x1A), 1.28f), (Color.White, 1.05f), (Color.FromArgb(0x0B, 0x3C, 0xA8), 0.6f) })
+        {
+            using var fill = new SolidBrush(color);
+            g.FillEllipse(fill, p.X - r * ratio, p.Y - r * ratio, r * ratio * 2, r * ratio * 2);
+        }
         if (compact) return;
 
         using var small = Palette.Font(12 * scale, FontStyle.Bold);

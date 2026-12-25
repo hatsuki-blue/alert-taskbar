@@ -7,7 +7,7 @@ internal static partial class NativeMethods
     public const int WS_EX_TOPMOST = 0x8, WS_EX_TOOLWINDOW = 0x80, WS_EX_LAYERED = 0x80000, WS_EX_NOACTIVATE = 0x8000000;
     public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10;
     public const uint EVENT_SYSTEM_FOREGROUND = 0x3;
-    public const uint MF_STRING = 0x0, MF_SEPARATOR = 0x800;
+    public const uint MF_STRING = 0x0, MF_CHECKED = 0x8, MF_SEPARATOR = 0x800;
     public const uint TPM_RIGHTBUTTON = 0x2, TPM_BOTTOMALIGN = 0x20, TPM_NONOTIFY = 0x80, TPM_RETURNCMD = 0x100;
     public static readonly nint HWND_TOP = 0, HWND_TOPMOST = -1;
 

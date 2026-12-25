@@ -9,6 +9,13 @@ internal sealed class SettingsForm : Form
         public override string ToString() => Text;
     }
 
+    public static readonly (StripSize Size, string Name)[] SizeNames =
+    [
+        (StripSize.Small, "小（地図なし）"),
+        (StripSize.Standard, "中"),
+        (StripSize.Large, "大（地図を横に広く）"),
+    ];
+
     private readonly AreaCatalog _catalog;
     private readonly AppSettings _original;
     private readonly ComboBox _pref = CreateCombo(150);
@@ -19,7 +26,7 @@ internal sealed class SettingsForm : Form
     private readonly ComboBox _scale = CreateCombo(150);
     private readonly CheckBox _allEew = new() { Text = "現在地が対象外の緊急地震速報も通知する", AutoSize = true };
     private readonly CheckBox _sound = new() { Text = "通知音を鳴らす", AutoSize = true };
-    private readonly CheckBox _stripMap = new() { Text = "タスクバーに地図と到達時間も表示する（横に広くなります）", AutoSize = true };
+    private readonly ComboBox _size = CreateCombo(260);
     private readonly ComboBox _position = CreateCombo(210);
     private readonly CheckBox _startup = new() { Text = "Windows の起動時に自動で開始する", AutoSize = true };
 
@@ -43,6 +50,7 @@ internal sealed class SettingsForm : Form
 
         _pref.Items.AddRange([.. catalog.Prefectures]);
         _scale.Items.AddRange([.. Intensity.Levels.Select(s => new Choice<int>($"震度{Intensity.Label(s)}以上", s))]);
+        _size.Items.AddRange([.. SizeNames.Select(n => new Choice<StripSize>(n.Name, n.Size))]);
         _position.Items.AddRange([
             new Choice<StripPosition>("自動（時計の左隣）", StripPosition.Auto),
             new Choice<StripPosition>("左端", StripPosition.Left),
@@ -65,9 +73,9 @@ internal sealed class SettingsForm : Form
             _allEew,
             _sound));
         layout.Controls.Add(CreateGroup("表示",
-            _stripMap,
+            CreateRow(CreateLabel("表示の大きさ"), _size),
             CreateRow(CreateLabel("タスクバー上の位置"), _position),
-            CreateNote("タスクバー上の表示は、マウスで左右にドラッグして好きな位置に動かせます。"),
+            CreateNote("表示は左右にドラッグして動かせます。地図の上でマウスホイールを回すと、拡大・縮小できます。"),
             _startup));
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };
         buttons.Controls.AddRange([cancel, ok]);
@@ -84,7 +92,7 @@ internal sealed class SettingsForm : Form
         else SelectValue(_position, settings.StripPosition);
         _allEew.Checked = settings.NotifyAllEew;
         _sound.Checked = settings.PlaySound;
-        _stripMap.Checked = settings.ShowStripMap;
+        SelectValue(_size, settings.StripSize);
         _startup.Checked = runAtStartup;
         ShowArea();
         ResumeLayout(true);
@@ -131,6 +139,9 @@ internal sealed class SettingsForm : Form
         combo.SelectedItem = combo.Items.OfType<Choice<T>>().FirstOrDefault(c => Equals(c.Value, value)) ?? combo.Items[0];
 
     private static T SelectedValue<T>(ComboBox combo) => ((Choice<T>)combo.SelectedItem!).Value;
+
+    /// <summary>メニューから変えた大きさを選択欄に反映する。</summary>
+    public void SelectSize(StripSize size) => SelectValue(_size, size);
 
     /// <summary>帯がドラッグされた位置にあることを選択欄に反映する。</summary>
     public void SelectDraggedPosition()
@@ -209,7 +220,7 @@ internal sealed class SettingsForm : Form
             NotifyScale = SelectedValue<int>(_scale),
             NotifyAllEew = _allEew.Checked,
             PlaySound = _sound.Checked,
-            ShowStripMap = _stripMap.Checked,
+            StripSize = SelectedValue<StripSize>(_size),
             StripPosition = SelectedValue<StripPosition>(_position),
         };
         Saved?.Invoke(result, _startup.Checked);

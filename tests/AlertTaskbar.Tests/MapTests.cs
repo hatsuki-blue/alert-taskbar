@@ -53,6 +53,18 @@ public class MapTests
     }
 
     [Fact]
+    public void ZoomEnlargesAroundFocus()
+    {
+        GeoPoint[] points = [Tokyo, Osaka];
+        var normal = MapProjection.Fit(points, 400, 240, 20);
+        var zoomed = MapProjection.Fit(points, 400, 240, 20, zoom: 4, focus: Tokyo);
+        Assert.Equal((normal.North - normal.South) / 4, zoomed.North - zoomed.South, 6);
+        Assert.Equal((200, 120), (Math.Round(zoomed.Project(Tokyo).X), Math.Round(zoomed.Project(Tokyo).Y)));
+        // 倍率1では全体が収まる位置のまま
+        Assert.Equal(normal.West, MapProjection.Fit(points, 400, 240, 20, zoom: 1, focus: Tokyo).West, 9);
+    }
+
+    [Fact]
     public void WaveReachesHomeExactlyWhenCountdownEnds()
     {
         var time = new FakeTimeProvider();

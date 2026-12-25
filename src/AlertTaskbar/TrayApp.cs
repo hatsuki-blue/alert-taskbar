@@ -43,7 +43,12 @@ internal sealed class TrayApp : ApplicationContext
         _tray.MouseClick += (_, e) => OnClick(e.Button, Cursor.Position);
         _strip.MouseClick += (_, e) => OnClick(e.Button, new Point(Cursor.Position.X, _strip.PlacedBounds?.Top ?? Cursor.Position.Y));
 
-        _strip.Moved += OnStripMoved;
+        _strip.Moved += placement =>
+        {
+            UpdateSettings(_settings with { Placement = placement });
+            _settingsForm?.SelectDraggedPosition();
+        };
+        _strip.ZoomChanged += zoom => UpdateSettings(_settings with { StripMapZoom = zoom });
         _list.QuakeSelected += quake => _popup.ShowDetail(quake, _list.Bounds);
         _list.VisibleChanged += (_, _) => { if (!_list.Visible) _popup.CloseDetail(); };
 
@@ -79,7 +84,7 @@ internal sealed class TrayApp : ApplicationContext
         _monitor.Home = _monitor.Catalog.Find(_settings.Pref, _settings.Municipality);
         _monitor.NotifyScale = _settings.NotifyScale;
         _monitor.NotifyAllEew = _settings.NotifyAllEew;
-        _strip.Configure(_settings.Placement, _settings.ShowStripMap);
+        _strip.Configure(_settings.Placement, _settings.StripSize, _settings.StripMapZoom);
         OnMonitorChanged();
     }
 
@@ -213,7 +218,7 @@ internal sealed class TrayApp : ApplicationContext
         };
         // 幅が狭い表示には到達時間の欄がないので、2行目に入れる
         return new StripContent(local.PeakScale, $"{drill}緊急地震速報 震度{local.ScaleText}",
-            _strip.IsWide ? source : $"{arrival} {source}", Palette.Eew, Side: ("揺れの到達", arrival), Map: map);
+            _strip.HasMap ? source : $"{arrival} {source}", Palette.Eew, Side: ("揺れの到達", arrival), Map: map);
     }
 
     private void UpdateTrayIcon()
@@ -295,6 +300,8 @@ internal sealed class TrayApp : ApplicationContext
                 new("現在地と通知の設定…", () => _ui.Post(_ => ShowSettings(), null)),
                 new("訓練表示（動作確認）", StartDrill),
                 PopupMenu.Item.Separator,
+                .. SettingsForm.SizeNames.Select(n => new PopupMenu.Item($"大きさ: {n.Name}", () => ChangeSize(n.Size), n.Size == _settings.StripSize)),
+                PopupMenu.Item.Separator,
                 new("終了", ExitThread),
             ]);
         }
@@ -330,10 +337,12 @@ internal sealed class TrayApp : ApplicationContext
 
     private void SaveSettings(AppSettings settings, bool runAtStartup)
     {
-        // 設定画面を開いている間に帯が動かされていたら、その位置を使う
-        _settings = settings.StripPosition == StripPosition.Custom
-            ? settings with { Placement = _settings.Placement }
-            : settings;
+        // 設定画面を開いている間に帯が動かされたり拡大されたりしていたら、その状態を使う
+        _settings = settings with
+        {
+            Placement = settings.StripPosition == StripPosition.Custom ? _settings.Placement : settings.Placement,
+            StripMapZoom = _settings.StripMapZoom,
+        };
         ApplySettings();
         try
         {
@@ -347,17 +356,24 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
-    private void OnStripMoved(StripPlacement placement)
+    private void ChangeSize(StripSize size)
     {
-        _settings = _settings with { Placement = placement };
-        _settingsForm?.SelectDraggedPosition();
+        UpdateSettings(_settings with { StripSize = size });
+        _settingsForm?.SelectSize(size);
+        ApplySettings();
+    }
+
+    /// <summary>設定画面を使わない変更 (ドラッグなど) を保存する。</summary>
+    private void UpdateSettings(AppSettings settings)
+    {
+        _settings = settings;
         try
         {
             _settings.Save();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // 位置を覚えられないだけなので、操作は妨げず記録にとどめる
+            // 次回の起動時に元に戻るだけなので、操作は妨げず記録にとどめる
             ErrorLog.Write(e);
         }
     }
