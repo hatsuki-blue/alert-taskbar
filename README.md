@@ -99,10 +99,10 @@ dotnet publish src/AlertTaskbar -c Release -r win-x64 --self-contained -p:Publis
 
 - 地震情報・緊急地震速報: 気象庁（[P2P地震情報 JSON API v2](https://www.p2pquake.net/develop/json_api_v2/) と [Wolfx Open API](https://wolfx.jp/docs/open-api) 経由）
 - 地震情報・津波警報・臨時情報の予備の経路: [気象庁ホームページ](https://www.jma.go.jp/bosai/map.html) のデータを加工して表示
-- 津波予報区の海岸線: [気象庁ホームページ](https://www.jma.go.jp/bosai/map.html) の地図データを加工。市町村との対応は気象庁「津波予報区に対応する沿岸の市町村対応表」（令和8年3月26日時点）、予報区の名前は [open_quake_sim](https://www.npmjs.com/package/open_quake_sim) 経由で取得した気象庁「津波予報区」GIS データによる
+- 津波予報区の海岸線: [気象庁ホームページ](https://www.jma.go.jp/bosai/map.html) の地図データを加工。予報区の名前と市町村との対応は、気象庁「[津波予報区に対応する沿岸の市町村対応表](https://www.jma.go.jp/jma/kishou/know/jishin/joho/tsunami-yohoku.html)」（令和8年3月26日時点）による
 - 揺れの報告の地域コード: [P2P地震情報 EPSP 仕様](https://github.com/p2pquake/epsp-specifications)（MIT License, Copyright (c) 2018 takuya (P2PQuake)）
 - 市区町村の境界: 国土交通省 [国土数値情報 行政区域データ 2025年版](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）を、[japan-choropleth](https://www.npmjs.com/package/japan-choropleth) 経由で取得して加工
-- 地震情報の区域: 気象庁「地震情報／細分区域」GIS データを、[open_quake_sim](https://www.npmjs.com/package/open_quake_sim) 経由で取得して加工
+- 地震情報の区域: [気象庁ホームページ](https://www.jma.go.jp/bosai/map.html) の地図データを加工。区域の名前と市町村との対応は、気象庁「[緊急地震速報や震度情報で用いる区域の名称](https://www.jma.go.jp/jma/kishou/know/jishin/joho/shindo-name.html)」（令和6年1月11日時点）による
 - テスト用の過去の電文: Wolfx Project が開発・テスト用に公開しているもの、P2P地震情報と気象庁ホームページから取得したもの
 
 ## ライセンス

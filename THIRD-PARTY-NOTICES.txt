@@ -110,14 +110,16 @@ SOFTWARE.
   加工済みのデータを japan-choropleth (共同通信社) から取得
   https://www.npmjs.com/package/japan-choropleth
 
-- 地震情報の区域、津波予報区の名前
-  気象庁「地震情報／細分区域」「津波予報区」GIS データを加工して作成
-  データを open_quake_sim から取得
-  https://www.npmjs.com/package/open_quake_sim
+- 地震情報の区域、津波予報区の海岸線
+  気象庁ホームページの地図データ (https://www.jma.go.jp/bosai/map.html) を加工して作成
+- 区域の名前と、市町村との対応
+  気象庁「緊急地震速報や震度情報で用いる区域の名称」
+  (https://www.jma.go.jp/jma/kishou/know/jishin/joho/shindo-name.html)、
+  「津波予報区に対応する沿岸の市町村対応表」
+  (https://www.jma.go.jp/jma/kishou/know/jishin/joho/tsunami-yohoku.html) を加工して作成
 
-- 津波予報区の海岸線
-  気象庁ホームページの地図データを加工して作成
-  https://www.jma.go.jp/bosai/map.html
+気象庁ホームページの利用条件:
+  https://www.jma.go.jp/jma/kishou/info/coment.html
 
 ==============================================================================
 5. .NET Runtime に含まれる、ほかの作者の部品 (原文)
