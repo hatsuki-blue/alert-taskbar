@@ -3,22 +3,31 @@ using AlertTaskbar.Core;
 
 namespace AlertTaskbar;
 
+/// <summary>AXIS の今の状態。</summary>
+/// <param name="Headline">一目で分かる、短い結論。</param>
+/// <param name="Detail">次に何が起きるか、何をすればよいか。</param>
+internal sealed record AxisStatus(string Headline, string Detail, Color Color)
+{
+    public static readonly Color Good = Color.FromArgb(0x0B, 0x6A, 0x0B), Waiting = Color.FromArgb(0x8A, 0x4B, 0x00), Bad = Color.Firebrick;
+}
+
 /// <summary>緊急地震速報の追加の配信元 (AXIS) のアクセストークンを登録する画面。</summary>
 internal sealed class AxisForm : Form
 {
     private const string SiteUrl = "https://axis.prioris.jp/";
 
     private readonly TextBox _token = new() { Width = 380, UseSystemPasswordChar = true, PlaceholderText = "アクセストークンを貼り付け" };
-    private readonly Label _status = new() { AutoSize = true, MinimumSize = new Size(380, 44), MaximumSize = new Size(380, 0), Margin = new Padding(3, 8, 3, 8) };
+    private readonly Label _headline = new() { AutoSize = true, MaximumSize = new Size(380, 0), Margin = new Padding(3, 10, 3, 2) };
+    /// <summary>状態が変わっても下のボタンが動かないよう、4行分の高さを確保する。</summary>
+    private readonly Label _detail = new() { AutoSize = true, MinimumSize = new Size(380, 76), MaximumSize = new Size(380, 0), Margin = new Padding(3, 2, 3, 8) };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
-    private readonly Func<string> _getStatus;
+    private readonly Func<AxisStatus> _getStatus;
     private bool _hasError;
 
     /// <summary>トークンが保存されたとき。削除されたときは空。</summary>
     public event Action<string>? Saved;
 
-    /// <param name="getStatus">今の接続の状態を表す文章。</param>
-    public AxisForm(bool isRegistered, Func<string> getStatus)
+    public AxisForm(bool isRegistered, Func<AxisStatus> getStatus)
     {
         _getStatus = getStatus;
         SuspendLayout();
@@ -55,7 +64,9 @@ internal sealed class AxisForm : Form
                                        "1. AXIS のページで登録し（GitHub のアカウントが必要です）、チャンネルから「eew」を選びます。\n2. アクセストークンを発行して、下の欄に貼り付けます。"));
         layout.Controls.Add(open);
         layout.Controls.Add(_token);
-        layout.Controls.Add(_status);
+        _headline.Font = new Font(Font.FontFamily, 11.5f, FontStyle.Bold);
+        layout.Controls.Add(_headline);
+        layout.Controls.Add(_detail);
         layout.Controls.Add(CreateNote("1つのトークンを同時に使えるのは2台までです。ほかの人に渡さず、使う人がそれぞれ登録してください。\n" +
                                        "トークンはこのパソコンの中に暗号化して保存し、AXIS への接続にだけ使います。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
@@ -76,10 +87,10 @@ internal sealed class AxisForm : Form
 
     private void ShowStatus()
     {
-        if (_hasError) return;
-        _status.ForeColor = SystemColors.ControlText;
-        _status.Text = _getStatus();
+        if (!_hasError) Show(_getStatus());
     }
+
+    private void Show(AxisStatus status) => (_headline.Text, _headline.ForeColor, _detail.Text) = (status.Headline, status.Color, status.Detail);
 
     private void Save(Button remove)
     {
@@ -91,8 +102,7 @@ internal sealed class AxisForm : Form
         if (problem is not null)
         {
             _hasError = true;
-            _status.ForeColor = Color.Firebrick;
-            _status.Text = problem;
+            Show(new AxisStatus("保存できませんでした", problem, AxisStatus.Bad));
             return;
         }
         Saved?.Invoke(token);

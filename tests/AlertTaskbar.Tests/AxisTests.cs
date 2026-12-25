@@ -106,6 +106,14 @@ public class AxisTests : ClientTestBase
         Assert.Equal("", AxisToken.Clean("a.b.c"));
     }
 
+    [Theory]
+    [InlineData("""{"channels":["eew","jmx-seismology"]}""", true)]
+    [InlineData("""{"sub":{"EEW":true}}""", true)]
+    [InlineData("""{"channels":["jmx-seismology"]}""", false)]
+    [InlineData("{}", false)]
+    public void LooksForTheEewChannel(string payload, bool expected) =>
+        Assert.Equal(expected, AxisToken.MentionsEew($"e30.{Convert.ToBase64String(Encoding.UTF8.GetBytes(payload)).TrimEnd('=')}.c2ln"));
+
     private static FakeServer CreateServer(string token)
     {
         var server = new FakeServer(history: "{}") { Token = token };

@@ -47,6 +47,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Uri _axisApiUri;
     /// <summary>AXIS のトークンが使えなかった理由。使えているか、まだ試していなければ null。</summary>
     private AxisTokenProblem? _axisProblem;
+    /// <summary>AXIS から緊急地震速報が最後に届いた時刻。起動してからまだなければ null。</summary>
+    private DateTime? _axisReceivedAt;
     private AxisForm? _axisForm;
     private SettingsForm? _settingsForm;
     private (string Text, int Scale, TsunamiGrade Tsunami, bool Offline)? _iconState;
@@ -228,26 +230,33 @@ internal sealed class TrayApp : ApplicationContext
             // スリープから復帰するたびに、同じことを知らせない
             if (stop.IsCancellationRequested || _axisProblem == problem) return;
             _axisProblem = problem;
-            _tray.ShowBalloonTip(15000, Program.AppName, AxisStatus() + "\nほかの配信元では、これまでどおり受信しています。", ToolTipIcon.Warning);
+            var status = GetAxisStatus();
+            _tray.ShowBalloonTip(15000, Program.AppName, $"AXIS の{status.Headline}。{status.Detail}\nほかの配信元では、これまでどおり受信しています。", ToolTipIcon.Warning);
         }, null);
         return client;
     }
 
-    /// <summary>AXIS の今の状態を表す文章。</summary>
-    private string AxisStatus()
+    private AxisStatus GetAxisStatus()
     {
-        if (_settings.AxisToken is not { Length: > 0 } token) return "登録されていません。";
+        if (_settings.AxisToken is not { Length: > 0 } token) return new("まだ登録されていません", "", SystemColors.GrayText);
         if (_axisProblem is { } problem)
             return problem == AxisTokenProblem.Expired
-                ? "AXIS のトークンの期限が切れました。AXIS のページで発行し直して、登録してください。"
-                : "AXIS のトークンが受け付けられませんでした。AXIS のページで確認して、登録し直してください。";
-        var expiry = AxisToken.ExpiresAt(token) is { } at ? $"有効期限は{at.ToLocalTime():M月d日}で、近づくと自動で更新します。" : "";
-        return (_offlineSince.ContainsKey(FeedSource.Axis) ? "接続しています…" : "受信中です。") + "\n" + expiry;
+                ? new("トークンの期限が切れました", "AXIS のページで発行し直して、登録してください。", AxisStatus.Bad)
+                : new("トークンが受け付けられませんでした", "AXIS のページで確認して、登録し直してください。", AxisStatus.Bad);
+
+        // 期限は月末の24時 (翌月1日の0時) なので、使える最後の日を出す
+        var expiry = AxisToken.ExpiresAt(token) is { } at ? $"トークンは{at.ToLocalTime().AddSeconds(-1):M月d日}まで使えます。近づくと自動で更新します。" : "";
+        if (_offlineSince.ContainsKey(FeedSource.Axis))
+            return new("接続しています…", "長く続くときは、インターネットの接続を確かめてください。\n" + expiry, AxisStatus.Waiting);
+        // つながっていても、速報が出るまでは何も届かない。止まっているように見えないよう、待っている状態だと伝える
+        var received = _axisReceivedAt is { } last ? $"最後に届いた速報: {last:M/d HH:mm}" : "緊急地震速報が出ると、AXIS からも届きます。今は待っている状態です。";
+        var channel = _axisReceivedAt is not null || AxisToken.MentionsEew(token) ? "" : "速報が届かないときは、AXIS のページでチャンネルの「eew」を選んであるか確かめてください。\n";
+        return new("✓ AXIS につながっています", $"{received}\n{channel}{expiry}", AxisStatus.Good);
     }
 
     private void SaveAxisToken(string token)
     {
-        _axisProblem = null;
+        (_axisProblem, _axisReceivedAt) = (null, null);
         UpdateSettings(_settings with { AxisToken = token, AxisRefreshTriedAt = null });
         StartFeeds();
     }
@@ -256,6 +265,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         // 地震が起きたようなら、地震情報や津波の発表がほかの経路で届かなくても、早めに気象庁のデータで補う
         if (message is EewReport or QuakeReport or QuakeHint or FeltReport { Confidence: > 0 }) Client<JmaClient>()?.Hurry();
+        if (message is EewReport { Source: FeedSource.Axis }) _axisReceivedAt = _time.GetLocalNow().DateTime;
         if (message is EewReport or QuakeReport) _monitor.HandleLive(message);
         else _notices.Handle(message);
     }
@@ -665,7 +675,7 @@ internal sealed class TrayApp : ApplicationContext
             _axisForm.Activate();
             return;
         }
-        _axisForm = new AxisForm(_settings.AxisToken.Length > 0, AxisStatus);
+        _axisForm = new AxisForm(_settings.AxisToken.Length > 0, GetAxisStatus);
         _axisForm.Saved += SaveAxisToken;
         _axisForm.FormClosed += (_, _) => _axisForm = null;
         _axisForm.Show(_settingsForm);
