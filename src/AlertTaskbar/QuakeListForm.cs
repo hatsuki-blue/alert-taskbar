@@ -6,18 +6,24 @@ namespace AlertTaskbar;
 /// <summary>帯をクリックすると開く、最近の地震の一覧。</summary>
 internal sealed class QuakeListForm : Form
 {
-    private const int LogicalWidth = 440, HeaderHeight = 44, FooterHeight = 28, RowHeight = 62, VisibleRows = 7;
+    private const int LogicalWidth = 440, HeaderHeight = 44, BannerHeight = 32, FooterHeight = 28, RowHeight = 62, VisibleRows = 7;
+
+    /// <summary>発表中の津波や臨時情報の見出し。一覧の上に並べる。</summary>
+    internal sealed record Banner(string Text, Color Back, Action Open);
 
     private readonly QuakeMonitor _monitor;
+    private readonly Func<IReadOnlyList<Banner>> _getBanners;
     private readonly ListBox _list;
+    private IReadOnlyList<Banner> _banners = [];
+    private Rectangle _anchor;
     private bool _reloading;
 
     /// <summary>行が選ばれたとき。</summary>
     public event Action<QuakeRecord>? QuakeSelected;
 
-    public QuakeListForm(QuakeMonitor monitor)
+    public QuakeListForm(QuakeMonitor monitor, Func<IReadOnlyList<Banner>> getBanners)
     {
-        _monitor = monitor;
+        (_monitor, _getBanners) = (monitor, getBanners);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -40,29 +46,43 @@ internal sealed class QuakeListForm : Form
         };
         Controls.Add(_list);
         Deactivate += (_, _) => Hide();
+        MouseClick += (_, e) => BannerAt(e.Location)?.Open();
+        MouseMove += (_, e) => Cursor = BannerAt(e.Location) is null ? Cursors.Default : Cursors.Hand;
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Hide(); };
     }
 
     /// <param name="anchor">この矩形 (タスクバー上の帯) の真上に開く。</param>
     public void ShowAbove(Rectangle anchor)
     {
-        var scale = DeviceDpi / 96f;
-        int Scaled(int value) => (int)(value * scale);
-
-        _list.ItemHeight = Math.Min(255, Scaled(RowHeight));
+        _anchor = anchor;
         _list.ClearSelected();
         Reload();
-        var rows = Math.Clamp(_list.Items.Count, 1, VisibleRows);
-        var size = new Size(Scaled(LogicalWidth), Scaled(HeaderHeight + FooterHeight) + _list.ItemHeight * rows);
-        _list.Bounds = new Rectangle(0, Scaled(HeaderHeight), size.Width, _list.ItemHeight * rows);
-
-        var area = Screen.FromRectangle(anchor).WorkingArea;
-        var x = Math.Clamp(anchor.Right - size.Width, area.Left + 8, Math.Max(area.Left + 8, area.Right - size.Width - 8));
-        // タスクバーを自動的に隠す設定では WorkingArea がタスクバーの下まで広がるため、帯の上端とも比べる
-        var bottom = Math.Min(area.Bottom, anchor.Top);
-        Bounds = new Rectangle(new Point(x, Math.Max(area.Top, bottom - size.Height - 8)), size);
         Show();
         Activate();
+    }
+
+    private int Scaled(int value) => (int)(value * DeviceDpi / 96f);
+
+    private Banner? BannerAt(Point p)
+    {
+        var index = (p.Y - Scaled(HeaderHeight)) / Math.Max(1, Scaled(BannerHeight));
+        return p.Y >= Scaled(HeaderHeight) && index < _banners.Count ? _banners[index] : null;
+    }
+
+    /// <summary>行と見出しの数に合わせて、大きさと位置を決める。</summary>
+    private void Arrange()
+    {
+        _list.ItemHeight = Math.Min(255, Scaled(RowHeight));
+        var top = Scaled(HeaderHeight) + Scaled(BannerHeight) * _banners.Count;
+        var area = Screen.FromRectangle(_anchor).WorkingArea;
+        // タスクバーを自動的に隠す設定では WorkingArea がタスクバーの下まで広がるため、帯の上端とも比べる
+        var bottom = Math.Min(area.Bottom, _anchor.Top);
+        var fitting = Math.Max(1, (bottom - area.Top - 8 - top - Scaled(FooterHeight)) / _list.ItemHeight);
+        var rows = Math.Min(Math.Clamp(_list.Items.Count, 1, VisibleRows), fitting);
+        var size = new Size(Scaled(LogicalWidth), top + _list.ItemHeight * rows + Scaled(FooterHeight));
+        _list.Bounds = new Rectangle(0, top, size.Width, _list.ItemHeight * rows);
+        var x = Math.Clamp(_anchor.Right - size.Width, area.Left + 8, Math.Max(area.Left + 8, area.Right - size.Width - 8));
+        Bounds = new Rectangle(new Point(x, Math.Max(area.Top, bottom - size.Height - 8)), size);
     }
 
     public void Reload()
@@ -75,6 +95,8 @@ internal sealed class QuakeListForm : Form
         _list.SelectedItem = selected;
         _list.EndUpdate();
         _reloading = false;
+        _banners = _getBanners();
+        Arrange();
         Invalidate();
     }
 
@@ -93,11 +115,22 @@ internal sealed class QuakeListForm : Form
         g.DrawString("最近の地震", title, text, new RectangleF(12, 0, 140, HeaderHeight), middle);
         g.DrawString(_monitor.Home is { } home ? $"現在地: {home.FullName}" : "現在地: 未登録", small, sub,
             new RectangleF(150, 0, LogicalWidth - 162, HeaderHeight), right);
+        for (var i = 0; i < _banners.Count; i++)
+        {
+            var row = new RectangleF(0, HeaderHeight + BannerHeight * i, LogicalWidth, BannerHeight);
+            using var back = new SolidBrush(_banners[i].Back);
+            using var line = new Pen(Palette.Surface);
+            using var bold = Palette.FittingFont(g, _banners[i].Text, 13, FontStyle.Bold, LogicalWidth - 50);
+            g.FillRectangle(back, row);
+            g.DrawLine(line, row.Left, row.Bottom, row.Right, row.Bottom);
+            g.DrawString(_banners[i].Text, bold, text, new RectangleF(12, row.Y, LogicalWidth - 44, BannerHeight), middle);
+            g.DrawString("›", title, text, new RectangleF(LogicalWidth - 40, row.Y, 28, BannerHeight), right);
+        }
         var footer = ClientSize.Height / scale - FooterHeight;
         g.DrawString("行をクリックで地図　" + EewText.Credit, small, sub,
             new RectangleF(12, footer, LogicalWidth - 24, FooterHeight), middle);
         if (_list.Items.Count == 0)
-            g.DrawString("まだ地震情報を受信していません", small, sub, new RectangleF(12, HeaderHeight, LogicalWidth - 24, RowHeight), middle);
+            g.DrawString("まだ地震情報を受信していません", small, sub, new RectangleF(12, HeaderHeight + BannerHeight * _banners.Count, LogicalWidth - 24, RowHeight), middle);
     }
 
     private void DrawRow(object? sender, DrawItemEventArgs e)

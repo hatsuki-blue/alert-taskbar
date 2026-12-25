@@ -13,6 +13,10 @@ internal static class AlertSound
         [.. Enumerable.Repeat<(double, double)[]>([(988, 0.12), (1319, 0.12), (988, 0.12), (1319, 0.22), (0, 0.18)], 4).SelectMany(x => x)]);
     private static readonly byte[] QuakeWave = CreateWave([(784, 0.14), (0, 0.03), (1047, 0.32)]);
 
+    private static readonly byte[] TsunamiWave = CreateWave(
+        [.. Enumerable.Repeat<(double, double)[]>([(440, 0.45), (659, 0.45), (0, 0.15)], 4).SelectMany(x => x)]);
+
+    public static void PlayTsunami() => Play(TsunamiWave);
     public static void PlayEew() => Play(EewWave);
     public static void PlayQuake() => Play(QuakeWave);
 
@@ -20,9 +24,21 @@ internal static class AlertSound
     /// Bluetooth 機器などは鳴り始めるまで時間がかかることがあるので、警報の表示を待たせないよう別スレッドで鳴らす。
     /// 再生機器がなくて失敗しても、画面の警報は続ける。
     /// </summary>
-    private static void Play(byte[] wave) => Task.Run(() => NativeMethods.PlaySound(
-        Marshal.UnsafeAddrOfPinnedArrayElement(wave, 0), 0,
-        NativeMethods.SND_ASYNC | NativeMethods.SND_MEMORY | NativeMethods.SND_NODEFAULT));
+    private static void Play(byte[] wave) => Task.Run(() =>
+    {
+        if (!NativeMethods.PlaySound(Marshal.UnsafeAddrOfPinnedArrayElement(wave, 0), 0,
+                NativeMethods.SND_ASYNC | NativeMethods.SND_MEMORY | NativeMethods.SND_NODEFAULT))
+            ErrorLog.Write("通知音を鳴らせませんでした");
+        try
+        {
+            // 音を遅らせないよう、鳴らし始めてから確かめる
+            if (AudioSession.RestoreIfSilenced()) ErrorLog.Write("音量ミキサーでこのアプリの音が消されていたため、元に戻しました");
+        }
+        catch (Exception e) when (e is COMException or InvalidCastException)
+        {
+            // 再生機器がないなど。画面の警報は続ける
+        }
+    });
 
     private static byte[] CreateWave((double Frequency, double Seconds)[] notes)
     {

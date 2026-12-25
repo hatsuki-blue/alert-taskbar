@@ -60,6 +60,13 @@ internal sealed record AppSettings
     public bool PlaySound { get; init; } = true;
     public bool ShowEewPopup { get; init; } = true;
     public bool ShowQuakePopup { get; init; } = true;
+    public bool ShowTsunamiPopup { get; init; } = true;
+    /// <summary>南海トラフ地震臨時情報と、北海道・三陸沖後発地震注意情報。</summary>
+    public bool ShowSpecialPopup { get; init; } = true;
+    /// <summary>P2P地震情報の利用者による揺れの報告を帯に出す。</summary>
+    public bool ShowFeltReports { get; init; } = true;
+    /// <summary>すでに知らせた臨時情報。1週間続くので、起動するたびに知らせないようにする。</summary>
+    public IReadOnlyList<string> SeenSpecials { get; init; } = [];
     public StripSize StripSize { get; init; } = StripSize.Large;
     public StripHost StripHost { get; init; }
     /// <summary>帯の地図の倍率 (ホイールで変える)。</summary>

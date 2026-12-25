@@ -48,7 +48,7 @@ public sealed record EewArea(string Pref, string Name, int ScaleFrom, int ScaleT
     public int PeakScale => Intensity.IsKnown(ScaleTo) ? ScaleTo : ScaleFrom;
 }
 
-public enum FeedSource { P2pQuake, Wolfx }
+public enum FeedSource { P2pQuake, Wolfx, Jma }
 
 /// <summary>緊急地震速報。P2P地震情報 (code 556) は警報だけ、Wolfx は予報も含む。</summary>
 /// <param name="Serial">報番号。配信元によって数え方が違うので、同じ配信元の中でだけ比べられる。</param>
@@ -99,7 +99,9 @@ public static class MessageParser
     private static FeedMessage? Parse(JsonElement root) => Number(root, "code") switch
     {
         551 => ParseQuake(root),
+        552 => ParseTsunami(root),
         556 => ParseEew(root),
+        9611 => ParseFelt(root),
         _ => null,
     };
 
@@ -120,6 +122,59 @@ public static class MessageParser
             Text(quake, "domesticTsunami"),
             [.. Items(root, "points").Select(p => new ObservedPoint(
                 Text(p, "pref"), Text(p, "addr"), Flag(p, "isArea"), (int)(Number(p, "scale") ?? Intensity.Unknown)))]);
+    }
+
+    private static TsunamiReport? ParseTsunami(JsonElement root)
+    {
+        if (Time(Child(root, "issue"), "time") is not { } issuedAt) return null;
+        // 解除のときは区域が空になる
+        return new TsunamiReport(MessageId(root), Time(root, "time"), issuedAt, Flag(root, "cancelled") ? [] :
+        [
+            .. Items(root, "areas").Select(a =>
+            {
+                var first = Child(a, "firstHeight");
+                var condition = Text(first, "condition");
+                return new TsunamiArea(Text(a, "name"), Text(a, "grade") switch
+                {
+                    "MajorWarning" => TsunamiGrade.MajorWarning,
+                    "Warning" => TsunamiGrade.Warning,
+                    // 種類が分からないものも、見逃さないよう注意報として扱う
+                    _ => TsunamiGrade.Watch,
+                }, TsunamiHeight(Text(Child(a, "maxHeight"), "description")), Time(first, "arrivalTime"),
+                    condition.Length == 0 && Flag(a, "immediate") ? "ただちに津波来襲と予測" : condition);
+            }),
+        ]);
+    }
+
+    /// <summary>「１０ｍ超」などの全角の表記を半角にそろえる。</summary>
+    internal static string TsunamiHeight(string text) => text.Normalize(System.Text.NormalizationForm.FormKC).Trim();
+
+    /// <summary>P2P地震情報の地域コードの範囲と都道府県 (https://github.com/p2pquake/epsp-specifications の epsp-area.csv)。</summary>
+    private static readonly (int From, int To, string Pref)[] FeltAreas =
+    [
+        (10, 75, "北海道"), (100, 106, "青森"), (110, 115, "岩手"), (120, 125, "宮城"), (130, 135, "秋田"), (140, 143, "山形"),
+        (150, 152, "福島"), (200, 205, "茨城"), (210, 215, "栃木"), (220, 225, "群馬"), (230, 232, "埼玉"), (240, 242, "千葉"),
+        (250, 265, "東京"), (270, 275, "神奈川"), (300, 305, "新潟"), (310, 315, "富山"), (320, 325, "石川"), (330, 335, "福井"),
+        (340, 345, "山梨"), (350, 355, "長野"), (400, 405, "岐阜"), (410, 416, "静岡"), (420, 425, "愛知"), (430, 435, "三重"),
+        (440, 445, "滋賀"), (450, 455, "京都"), (460, 465, "大阪"), (470, 475, "兵庫"), (480, 480, "奈良"), (490, 495, "和歌山"),
+        (500, 505, "鳥取"), (510, 515, "島根"), (520, 525, "岡山"), (530, 535, "広島"), (540, 545, "山口"), (550, 555, "徳島"),
+        (560, 560, "香川"), (570, 576, "愛媛"), (580, 582, "高知"), (600, 605, "福岡"), (610, 615, "佐賀"), (620, 635, "長崎"),
+        (640, 646, "熊本"), (650, 656, "大分"), (660, 666, "宮崎"), (670, 685, "鹿児島"), (700, 710, "沖縄"),
+    ];
+
+    private static FeltReport? ParseFelt(JsonElement root)
+    {
+        if (Time(root, "started_at") is not { } startedAt || Time(root, "updated_at") is not { } updatedAt) return null;
+        var areas = Child(root, "area_confidences");
+        var prefs = areas.ValueKind != JsonValueKind.Object ? [] : areas.EnumerateObject()
+            // 信頼度 0.4 以上 (P2P地震情報の表示で A〜C) の地域だけを使う
+            .Where(a => Number(a.Value, "confidence") >= 0.4)
+            .Select(a => (Pref: int.TryParse(a.Name, out var code) ? FeltAreas.FirstOrDefault(f => code >= f.From && code <= f.To).Pref : null,
+                Count: Number(a.Value, "count") ?? 0))
+            .Where(a => a.Pref is not null)
+            .GroupBy(a => a.Pref!, a => a.Count).OrderByDescending(g => g.Sum()).Select(g => g.Key).ToArray();
+        return new FeltReport(MessageId(root), Time(root, "time"), startedAt, updatedAt,
+            (int)(Number(root, "count") ?? 0), Number(root, "confidence") ?? 0, prefs);
     }
 
     private static EewReport ParseEew(JsonElement root)
@@ -195,6 +250,10 @@ public static class MessageParser
             _ => null,
         };
     }
+
+    /// <summary>「2026-12-18T22:00:00+09:00」のような、時差付きの時刻。</summary>
+    internal static DateTimeOffset? IsoTime(JsonElement e, string name) =>
+        DateTimeOffset.TryParse(Text(e, name), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) ? t.ToOffset(Jst) : null;
 
     internal static bool Flag(JsonElement e, string name) => Child(e, name).ValueKind == JsonValueKind.True;
 

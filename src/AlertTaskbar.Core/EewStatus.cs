@@ -28,6 +28,15 @@ public sealed record EewStatus(EewReport Report, EewArea? Local, bool IsDrill, l
     /// <summary>強さの比較や色分けに使う値。登録地点の予想があればそれを優先する。</summary>
     public int PeakScale => Local?.PeakScale ?? MaxScale;
 
+    /// <summary>揺れが届いたあとも、この間は速報を優先して見せる。</summary>
+    private static readonly TimeSpan ShakingTime = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// 登録地点への強い揺れがこれから届くか、届いて間もないか。これに当てはまる間だけ、発表中の津波警報より優先して見せる。
+    /// </summary>
+    public bool IsUrgent(TimeProvider time) => !Report.IsCancelled && Local is not null &&
+        (time.GetElapsedTime(ReceivedTimestamp) < ShakingTime || TimeToArrival(time) > -ShakingTime);
+
     /// <summary>地震発生からの経過時間。PCの時計がずれていても正しいよう、配信サーバーの時刻と受信後の経過時間だけから計算する。</summary>
     public TimeSpan? TimeSinceOrigin(TimeProvider time)
     {

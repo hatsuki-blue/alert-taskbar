@@ -11,11 +11,17 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>通知アイコンに震度を出しておく時間。</summary>
     private static readonly TimeSpan IconIntensityTime = TimeSpan.FromHours(1);
 
-    private static readonly TimeSpan TsunamiStripTime = TimeSpan.FromHours(12);
+    /// <summary>津波警報の電文より先に地震情報で「津波警報を発表」と伝えられたとき、それを帯に出しておく時間。</summary>
+    private static readonly TimeSpan TsunamiHintTime = TimeSpan.FromMinutes(30);
+    /// <summary>津波警報の発表中に別の地震が起きたとき、その地震を帯に出す時間。</summary>
+    private static readonly TimeSpan NewQuakeTime = TimeSpan.FromMinutes(5);
+    /// <summary>南海トラフ臨時情報などを帯に出す時間。その後は一覧にだけ出す。</summary>
+    private static readonly TimeSpan SpecialStripTime = TimeSpan.FromHours(1);
 
-    private readonly IReadOnlyList<Func<FeedClient>> _feedFactories;
+    private readonly IReadOnlyList<Func<QuakeMonitor, FeedClient>> _feedFactories;
     private readonly TimeProvider _time = TimeProvider.System;
     private readonly QuakeMonitor _monitor;
+    private readonly NoticeMonitor _notices;
     private readonly TaskbarStrip _strip;
     /// <summary>メニューの持ち主にする見えないウィンドウ。持ち主を前面にしておかないと、メニューの外を押しても閉じない。</summary>
     private readonly NativeWindow _menuOwner = new();
@@ -23,28 +29,34 @@ internal sealed class TrayApp : ApplicationContext
     private readonly QuakeListForm _list;
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 1000 };
+    /// <summary>訓練の進行。動いている間は訓練中。</summary>
     private readonly System.Windows.Forms.Timer _drill = new() { Interval = 200 };
+    private Queue<(TimeSpan After, Func<FeedMessage> Create)> _drillSteps = new();
+    private long _drillStartedAt;
+    private TimeSpan _drillLength;
     private readonly SynchronizationContext _ui;
 
     private AppSettings _settings = AppSettings.Load();
     private CancellationTokenSource _feed = new();
+    private JmaClient? _jma;
     /// <summary>つながっていない配信元と、切れた時点。</summary>
     private readonly Dictionary<FeedSource, long> _offlineSince = [];
     private SettingsForm? _settingsForm;
-    private (string Text, int Scale, bool Offline)? _iconState;
+    private (string Text, int Scale, TsunamiGrade Tsunami, bool Offline)? _iconState;
     private bool _isRefreshQueued;
     /// <summary>最後に音を鳴らした緊急地震速報と、そのときの予想震度。</summary>
     private (string EventId, int Scale) _sounded = ("", Intensity.Unknown);
 
-    public TrayApp(IReadOnlyList<Func<FeedClient>> feedFactories)
+    public TrayApp(IReadOnlyList<Func<QuakeMonitor, FeedClient>> feedFactories)
     {
         _feedFactories = feedFactories;
         SynchronizationContext.SetSynchronizationContext(_ui = new WindowsFormsSynchronizationContext());
         _strip = new TaskbarStrip(AreaCatalog.Default, _ui);
         _monitor = new QuakeMonitor(AreaCatalog.Default, _time);
+        _notices = new NoticeMonitor(CoastCatalog.Default, _time);
         _menuOwner.CreateHandle(new CreateParams());
         _popup = new AlertPopup(_monitor, _time, () => _strip.PlacedBounds);
-        _list = new QuakeListForm(_monitor);
+        _list = new QuakeListForm(_monitor, CreateBanners);
 
         _tray = new NotifyIcon();
         _tray.MouseClick += (_, e) => OnClick(e.Button, Cursor.Position);
@@ -62,7 +74,11 @@ internal sealed class TrayApp : ApplicationContext
         _monitor.EewAlert += OnEewAlert;
         _monitor.QuakeAlert += OnQuakeAlert;
         _monitor.Changed += OnMonitorChanged;
+        _notices.TsunamiAlert += OnTsunamiAlert;
+        _notices.SpecialAlert += OnSpecialAlert;
+        _notices.Changed += OnMonitorChanged;
         _clock.Tick += (_, _) => UpdateDisplay();
+        _drill.Tick += (_, _) => OnDrillTick();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         KeepStartupPathCurrent();
@@ -93,23 +109,30 @@ internal sealed class TrayApp : ApplicationContext
         _monitor.NotifyScale = _settings.NotifyScale;
         _monitor.NotifyAllEew = _settings.NotifyAllEew;
         _monitor.NotifyForecast = _settings.NotifyForecast;
+        _notices.NotifyAll = _settings.NotifyAllEew;
+        _notices.Home = _monitor.Home;
         _strip.Configure(_settings.Placement, _settings.StripSize, _settings.StripMapZoom, _settings.StripHost);
         OnMonitorChanged();
     }
 
     // ---- 受信 ----
 
-    /// <summary>すべての配信元につなぐ。どちらかが止まっても、もう一方で緊急地震速報を受け取れる。</summary>
+    /// <summary>すべての配信元につなぐ。どれかが止まっても、ほかで補う。</summary>
     private void StartFeeds()
     {
         _feed.Cancel();
         var stop = _feed = new CancellationTokenSource();
         foreach (var create in _feedFactories)
         {
-            var client = create();
+            var client = create(_monitor);
+            if (client is JmaClient jma) _jma = jma;
             _offlineSince.TryAdd(client.Source, _time.GetTimestamp());
-            client.MessageReceived += message => _ui.Post(_ => _monitor.HandleLive(message), null);
-            client.HistoryReceived += (messages, now) => _ui.Post(_ => _monitor.HandleHistory(messages, now), null);
+            client.MessageReceived += message => _ui.Post(_ => Receive(message), null);
+            client.HistoryReceived += (messages, now) => _ui.Post(_ =>
+            {
+                _monitor.HandleHistory(messages, now);
+                foreach (var message in messages) _notices.Handle(message);
+            }, null);
             client.StateChanged += state => _ui.Post(_ => { if (!stop.IsCancellationRequested) OnFeedState(client.Source, state); }, null);
             _ = Task.Run(async () =>
             {
@@ -128,15 +151,29 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
+    private void Receive(FeedMessage message)
+    {
+        // 地震が起きたようなら、地震情報や津波の発表がほかの経路で届かなくても、早めに気象庁のデータで補う
+        if (message is EewReport or QuakeReport or QuakeHint or FeltReport { Confidence: > 0 }) _jma?.Hurry();
+        if (message is EewReport or QuakeReport) _monitor.HandleLive(message);
+        else _notices.Handle(message);
+    }
+
     private void OnFeedState(FeedSource source, FeedState state)
     {
         if (state == FeedState.Connected) _offlineSince.Remove(source);
         else _offlineSince.TryAdd(source, _time.GetTimestamp());
+        // 地震情報の主な経路が切れたら、つながるまでの間の分を気象庁のデータで早めに補う
+        if (source == FeedSource.P2pQuake && state == FeedState.Disconnected) _jma?.Hurry();
         UpdateDisplay();
     }
 
     private bool IsOffline(FeedSource source) =>
         _offlineSince.TryGetValue(source, out var since) && _time.GetElapsedTime(since) > DisconnectGrace;
+
+    /// <summary>緊急地震速報は P2P地震情報と Wolfx から、地震情報は P2P地震情報と気象庁から届く。両方切れたら受信できない。</summary>
+    private bool IsEewOffline => IsOffline(FeedSource.P2pQuake) && IsOffline(FeedSource.Wolfx);
+    private bool IsQuakeOffline => IsOffline(FeedSource.P2pQuake) && IsOffline(FeedSource.Jma);
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
@@ -164,6 +201,36 @@ internal sealed class TrayApp : ApplicationContext
         if (_settings.PlaySound) AlertSound.PlayQuake();
     }
 
+    private void OnTsunamiAlert(TsunamiStatus tsunami, TsunamiChange change)
+    {
+        if (_settings.ShowTsunamiPopup) _popup.ShowNotice(NoticeText.Popup(tsunami, change, _monitor.Home));
+        if (change != TsunamiChange.Raised || !_settings.PlaySound) return;
+        if (tsunami.Local is { Grade: >= TsunamiGrade.Warning }) AlertSound.PlayTsunami();
+        else AlertSound.PlayQuake();
+    }
+
+    private void OnSpecialAlert(SpecialReport special)
+    {
+        if (_settings.SeenSpecials.Contains(special.Key)) return;
+        UpdateSettings(_settings with { SeenSpecials = [.. _settings.SeenSpecials.TakeLast(9), special.Key] });
+        if (!_settings.ShowSpecialPopup) return;
+        // 起きている地震や津波の表示を隠さない。その間は一覧の見出しで知らせる
+        if (_monitor.ActiveEew is null && _notices.Tsunami is not { IsLocalInEffect: true }) _popup.ShowNotice(NoticeText.Popup(special));
+        if (_settings.PlaySound) AlertSound.PlayQuake();
+    }
+
+    /// <summary>一覧の上に並べる、発表中の津波と臨時情報。</summary>
+    private IReadOnlyList<QuakeListForm.Banner> CreateBanners()
+    {
+        var banners = new List<QuakeListForm.Banner>();
+        if (_notices.Tsunami is { } tsunami)
+            banners.Add(new(NoticeText.Banner(tsunami), NoticeText.HeaderColor(tsunami.IsLocalInEffect ? tsunami.Local!.Grade : tsunami.Report.Grade),
+                () => _popup.ShowNotice(NoticeText.Popup(tsunami, null, _monitor.Home), _list.Bounds)));
+        banners.AddRange(_notices.Specials.Select(special => new QuakeListForm.Banner(NoticeText.Banner(special), NoticeText.SpecialColor,
+            () => _popup.ShowNotice(NoticeText.Popup(special), _list.Bounds))));
+        return banners;
+    }
+
     /// <summary>
     /// 大地震の直後のように情報が立て続けに届いても遅れないよう、溜まっている分を受け取り終えてから1回だけ描き直す。
     /// </summary>
@@ -175,6 +242,7 @@ internal sealed class TrayApp : ApplicationContext
         {
             _isRefreshQueued = false;
             if (_list.Visible) _list.Reload();
+            if (_notices.Tsunami is { } tsunami) _popup.UpdateNotice(NoticeText.Popup(tsunami, null, _monitor.Home));
             _popup.RefreshContent();
             UpdateDisplay();
         }, null);
@@ -191,35 +259,61 @@ internal sealed class TrayApp : ApplicationContext
         if (_clock.Interval != interval) _clock.Interval = interval;
     }
 
+    /// <summary>
+    /// 帯に出す緊急地震速報。近くの海岸に津波警報・注意報が出ている間は、現在地がこれから揺れるとき以外は津波を優先する。
+    /// </summary>
+    private EewStatus? ShownEew => _monitor.ActiveEew is { } eew && (_notices.Tsunami is not { IsLocalInEffect: true } || eew.IsUrgent(_time)) ? eew : null;
+
     private StripContent ComposeStrip()
     {
-        if (_monitor.ActiveEew is { } eew) return ComposeEew(eew);
-        // 地震情報は P2P地震情報からしか届かない。Wolfx だけが切れているときは、アイコンの説明で知らせる
-        if (IsOffline(FeedSource.P2pQuake))
-            return new StripContent(Intensity.Unknown, "地震情報を受信できていません",
-                IsOffline(FeedSource.Wolfx) ? "再接続しています…" : "緊急地震速報は予備の経路で受信中", IsWarning: true);
+        if (ShownEew is { } eew) return ComposeEew(eew);
+        var latest = _monitor.Records.FirstOrDefault();
+        var isOffline = IsEewOffline || IsQuakeOffline;
+        if (_monitor.Home is { } here && _notices.Tsunami is { IsLocalInEffect: true } tsunami &&
+            // 津波の発表の後に別の地震で揺れたら、少しの間はその震度を出す
+            !(latest is not null && latest.OccurredAt > tsunami.Report.IssuedAt && _time.GetUtcNow() - latest.OccurredAt < NewQuakeTime &&
+              latest.LocalIntensityAt(here, _monitor.Catalog) is not null))
+            return NoticeText.Strip(tsunami, tsunami.Local!, here, _strip.HasMap, isStale: IsEewOffline && IsQuakeOffline);
+
+        if (isOffline)
+            return new StripContent(Intensity.Unknown,
+                IsEewOffline ? IsQuakeOffline ? "地震情報を受信できていません" : "緊急地震速報を受信できていません" : "地震情報を受信できていません",
+                IsEewOffline && IsQuakeOffline ? "再接続しています…" : IsEewOffline ? "地震情報は受信中。再接続しています…" : "緊急地震速報は受信中。再接続しています…",
+                IsWarning: true);
         if (_monitor.Home is not { } home)
             return new StripContent(Intensity.Unknown, "現在地を登録してください", "ここをクリックして設定", IsWarning: true);
-        if (_monitor.Records is not [var latest, ..])
+        if (_notices.Specials is [var special, ..] && _time.GetUtcNow() - special.IssuedAt < SpecialStripTime &&
+            !(latest is not null && latest.OccurredAt > special.IssuedAt))
+            return NoticeText.Strip(special, HomeMap);
+        // 気象庁の発表が届いたら、利用者の報告より優先する
+        if (_settings.ShowFeltReports && _notices.Felt is { Prefs.Count: > 0 } felt && !(latest is not null && latest.OccurredAt > felt.StartedAt - TimeSpan.FromMinutes(3)))
+            return NoticeText.Strip(felt, home, HomeMap);
+        if (latest is null)
             return new StripContent(Intensity.Unknown, home.Name, _offlineSince.ContainsKey(FeedSource.P2pQuake) ? "接続中…" : "地震情報を待っています", Map: HomeMap);
+        return ComposeQuake(latest, home);
+    }
 
-        var local = latest.LocalIntensityAt(home, _monitor.Catalog);
-        var today = _time.GetUtcNow().ToOffset(latest.OccurredAt.Offset).Date;
-        var when = latest.OccurredAt.ToString(latest.OccurredAt.Date == today ? "HH:mm" : "M/d HH:mm");
-        // 津波の発表は時間が経つと解除されている可能性があるので、半日だけ帯に出す
-        var tsunami = latest.HasTsunamiWarning && _time.GetUtcNow() - latest.OccurredAt < TsunamiStripTime;
+    private StripContent ComposeQuake(QuakeRecord quake, Municipality home)
+    {
+        var local = quake.LocalIntensityAt(home, _monitor.Catalog);
+        var now = _time.GetUtcNow();
+        var when = quake.OccurredAt.ToString(quake.OccurredAt.Date == now.ToOffset(quake.OccurredAt.Offset).Date ? "HH:mm" : "M/d HH:mm");
+        var tsunami = _notices.Tsunami is { } inEffect ? NoticeText.Name(inEffect.Report.Grade) + "発表中"
+            // 津波の発表そのものがまだ届いていなければ、地震情報に書かれた内容を出す
+            : quake.HasTsunamiWarning && now - quake.OccurredAt < TsunamiHintTime && !(_notices.TsunamiIssuedAt >= quake.OccurredAt)
+                ? quake.DomesticTsunami == "Watch" ? "津波注意報" : "津波警報など"
+            : null;
         return new StripContent(local?.Scale ?? Intensity.Unknown,
-            (latest.IsDrill ? "【訓練】" : "") + latest.LocalText(home, _monitor.Catalog),
-            $"{when} {latest.PlaceText} " + (latest.Hypocenter.Name.Length > 0 ? latest.Hypocenter.MagnitudeText + " " : "") +
-            (tsunami ? latest.DomesticTsunami == "Watch" ? "津波注意報" : "津波警報など" : latest.IsForeign ? "海外" : "最大" + Intensity.Label(latest.MaxScale)),
-            IsWarning: tsunami,
-            Side: latest.Hypocenter.Location is { } source ? ("震源まで", $"{Geo.DistanceKm(source, home.Location):#,0}km") : null,
-            Map: new MapScene(latest.AreaIntensities(_monitor.Catalog), latest.Hypocenter.Location, home));
+            (quake.IsDrill ? "【訓練】" : "") + quake.LocalText(home, _monitor.Catalog),
+            $"{when} {quake.PlaceText} " + (quake.Hypocenter.Name.Length > 0 ? quake.Hypocenter.MagnitudeText + " " : "") +
+            (tsunami ?? (quake.IsForeign ? "海外" : "最大" + Intensity.Label(quake.MaxScale))),
+            IsWarning: tsunami is not null,
+            Side: quake.Hypocenter.Location is { } source ? ("震源まで", $"{Geo.DistanceKm(source, home.Location):#,0}km") : null,
+            Map: new MapScene(quake.AreaIntensities(_monitor.Catalog), quake.Hypocenter.Location, home));
     }
 
     /// <summary>表示する地震がないときの、現在地だけの地図。</summary>
-    private MapScene HomeMap => new(NoAreas, null, _monitor.Home);
-    private static readonly IReadOnlyDictionary<AreaShape, int> NoAreas = new Dictionary<AreaShape, int>();
+    private MapScene HomeMap => new(MapScene.NoAreas, null, _monitor.Home);
 
     private StripContent ComposeEew(EewStatus eew)
     {
@@ -254,8 +348,9 @@ internal sealed class TrayApp : ApplicationContext
     {
         var scale = Intensity.Unknown;
         string status;
-        var offline = IsOffline(FeedSource.P2pQuake);
-        if (_monitor.ActiveEew is { Report.IsCancelled: false } eew)
+        var grade = TsunamiGrade.None;
+        var offline = IsEewOffline || IsQuakeOffline;
+        if (ShownEew is { Report.IsCancelled: false } eew)
         {
             scale = eew.PeakScale;
             status = $"{EewText.Title(eew)} {eew.Report.SourceText}";
@@ -264,7 +359,12 @@ internal sealed class TrayApp : ApplicationContext
         }
         else if (offline)
         {
-            status = "地震情報を受信できていません（再接続中）";
+            status = $"{(IsQuakeOffline ? "地震情報" : "緊急地震速報")}を受信できていません（再接続中）";
+        }
+        else if (_notices.Tsunami is { IsLocalInEffect: true } tsunami)
+        {
+            grade = tsunami.Local!.Grade;
+            status = NoticeText.Banner(tsunami);
         }
         else if (_monitor.Records is [var latest, ..])
         {
@@ -278,7 +378,8 @@ internal sealed class TrayApp : ApplicationContext
         }
 
         if (!offline && IsOffline(FeedSource.Wolfx)) status = "緊急地震速報の予報を受信できていません（警報は受信中）\n" + status;
-        var state = (status.Length > 127 ? status[..127] : status, scale, offline);
+        else if (!offline && IsOffline(FeedSource.P2pQuake)) status = "予備の経路で受信しています\n" + status;
+        var state = (status.Length > 127 ? status[..127] : status, scale, grade, offline);
         if (state == _iconState) return;
         _iconState = state;
 
@@ -290,6 +391,7 @@ internal sealed class TrayApp : ApplicationContext
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             var bounds = new RectangleF(0, 0, size.Width - 0.5f, size.Height - 0.5f);
             if (Intensity.IsKnown(scale) && !offline) Palette.DrawBadge(g, bounds, scale);
+            else if (grade > TsunamiGrade.None) Palette.DrawBadge(g, bounds, NoticeText.Badge(grade) with { Text = "津" });
             else DrawIdleIcon(g, bounds, offline);
         }
         var previous = _tray.Icon;
@@ -331,7 +433,8 @@ internal sealed class TrayApp : ApplicationContext
                 new("最近の地震", ShowList),
                 // 画面はメニューの処理が終わってから開く
                 new("現在地と通知の設定…", () => _ui.Post(_ => ShowSettings(), null)),
-                new("訓練表示（動作確認）", StartDrill),
+                new(_drill.Enabled ? "訓練を最初からやり直す" : "訓練表示（動作確認）", () => _ui.Post(_ => StartDrill(), null)),
+                new("強震モニタを開く（ブラウザ）", OpenKyoshinMonitor),
                 PopupMenu.Item.Separator,
                 .. SettingsForm.SizeNames.Select(n => new PopupMenu.Item($"大きさ: {n.Name}", () => ChangeSize(n.Size), n.Size == _settings.StripSize)),
                 PopupMenu.Item.Separator,
@@ -341,6 +444,22 @@ internal sealed class TrayApp : ApplicationContext
         finally
         {
             _strip.KeepOrder = false;
+        }
+    }
+
+    /// <summary>
+    /// 防災科研の強震モニタを公式ページで開く。画像から揺れを読み取って表示・配信することは、利用条件で控えるよう求められているので行わない。
+    /// https://www.kyoshin.bosai.go.jp/ja/about_kmoni/
+    /// </summary>
+    private static void OpenKyoshinMonitor()
+    {
+        try
+        {
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("http://www.kmoni.bosai.go.jp/") { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            ErrorLog.Write(e);
         }
     }
 
@@ -370,11 +489,12 @@ internal sealed class TrayApp : ApplicationContext
 
     private void SaveSettings(AppSettings settings, bool runAtStartup)
     {
-        // 設定画面を開いている間に帯が動かされたり拡大されたりしていたら、その状態を使う
+        // 設定画面を開いている間に帯が動かされたり、お知らせが届いたりしていたら、その状態を使う
         _settings = settings with
         {
             Placement = settings.StripPosition == StripPosition.Custom ? _settings.Placement : settings.Placement,
             StripMapZoom = _settings.StripMapZoom,
+            SeenSpecials = _settings.SeenSpecials,
         };
         ApplySettings();
         try
@@ -411,6 +531,7 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
+    /// <summary>訓練を始める。途中でもう一度選ばれたら、最初からやり直す。</summary>
     private void StartDrill()
     {
         if (_monitor.Home is not { } home)
@@ -418,28 +539,43 @@ internal sealed class TrayApp : ApplicationContext
             ShowSettings();
             return;
         }
+        StopDrill();
         // 本物の警報を訓練で上書きしない
-        if (_drill.Enabled || _monitor.ActiveEew is not null) return;
-
-        var steps = new Queue<(TimeSpan After, Func<FeedMessage> Create)>(DrillScenario.Create(home));
-        var startedAt = _time.GetTimestamp();
-        EventHandler? tick = null;
-        tick = (_, _) =>
+        if (_monitor.ActiveEew is not null || _notices.Tsunami is { IsLocalInEffect: true })
         {
-            var elapsed = _time.GetElapsedTime(startedAt);
-            while (steps.TryPeek(out var step) && step.After <= elapsed)
-            {
-                steps.Dequeue();
-                if (_monitor.ActiveEew is not { IsDrill: false }) _monitor.HandleDrill(step.Create());
-            }
-            if (elapsed < DrillScenario.ClearAfter) return;
-            _drill.Stop();
-            _drill.Tick -= tick;
-            _monitor.ClearDrill();
-            _popup.CloseDrill();
-        };
-        _drill.Tick += tick;
+            MessageBox.Show(_monitor.ActiveEew is not null
+                    ? "本物の緊急地震速報を表示しているため、訓練は始められません。\n表示が終わってから（長くて3分ほど）、もう一度選んでください。"
+                    : "近くの海岸に本物の津波警報・注意報が出ているため、訓練は始められません。",
+                Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        _drillSteps = new(DrillScenario.Create(home));
+        (_drillStartedAt, _drillLength) = (_time.GetTimestamp(), DrillScenario.ClearAfter(home));
         _drill.Start();
+    }
+
+    private void StopDrill()
+    {
+        if (!_drill.Enabled) return;
+        _drill.Stop();
+        _monitor.ClearDrill();
+        _notices.ClearDrill();
+        _popup.CloseDrill();
+    }
+
+    private void OnDrillTick()
+    {
+        var elapsed = _time.GetElapsedTime(_drillStartedAt);
+        while (_drillSteps.TryPeek(out var step) && step.After <= elapsed)
+        {
+            _drillSteps.Dequeue();
+            if (_monitor.ActiveEew is { IsDrill: false }) continue;
+            var message = step.Create();
+            if (message is TsunamiReport tsunami) _notices.HandleDrill(tsunami);
+            else _monitor.HandleDrill(message);
+        }
+        if (elapsed >= _drillLength) StopDrill();
     }
 
     protected override void ExitThreadCore()

@@ -32,7 +32,10 @@ internal sealed class SettingsForm : Form
     private readonly ComboBox _scale = CreateCombo(150);
     private readonly CheckBox _quakePopup = new() { Text = "地震情報のポップアップを出す", AutoSize = true };
     private readonly CheckBox _eewPopup = new() { Text = "緊急地震速報のポップアップを出す", AutoSize = true };
-    private readonly CheckBox _allEew = new() { Text = "現在地が対象外の警報も通知する", AutoSize = true };
+    private readonly CheckBox _tsunamiPopup = new() { Text = "津波警報・注意報のポップアップを出す", AutoSize = true };
+    private readonly CheckBox _specialPopup = new() { Text = "南海トラフ臨時情報などのポップアップを出す", AutoSize = true };
+    private readonly CheckBox _felt = new() { Text = "利用者からの揺れの報告をタスクバーに出す", AutoSize = true };
+    private readonly CheckBox _allEew = new() { Text = "現在地が対象外の警報や津波の発表も通知する", AutoSize = true };
     private readonly CheckBox _forecast = new() { Text = "弱い揺れの緊急地震速報（予報）も通知する", AutoSize = true };
     private readonly CheckBox _sound = new() { Text = "通知音を鳴らす", AutoSize = true };
     private readonly ComboBox _size = CreateCombo(260);
@@ -93,12 +96,16 @@ internal sealed class SettingsForm : Form
             CreateRow(CreateLabel("現在地が"), _scale, CreateLabel("のとき地震情報を通知する")),
             _quakePopup,
             _eewPopup,
+            _tsunamiPopup,
+            _specialPopup,
             _allEew,
             _forecast,
+            _felt,
             _sound,
-            CreateNote("緊急地震速報で現在地に震度4以上の予想が出たときは、上の設定に関係なく通知します。\n" +
-                       "通知しない速報も、タスクバーには表示します。\n" +
-                       "ポップアップを出さないときも、タスクバーの表示と通知音は変わりません。"));
+            CreateNote("現在地に震度4以上の予想が出たときと、近くの海岸に津波警報・注意報が出たときは、震度の設定に関係なく通知します。\n" +
+                       "通知しない情報も、タスクバーには表示します。\n" +
+                       "ポップアップを出さないときも、タスクバーの表示と通知音は変わりません。\n" +
+                       "音を止めるときは「通知音を鳴らす」を外してください。Windows の音量ミキサーでこのアプリだけ音を消しても、次に鳴らすときに元に戻します。"));
         layout.Controls.Add(notifications, 1, 0);
         layout.SetRowSpan(notifications, 2);
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };
@@ -120,6 +127,9 @@ internal sealed class SettingsForm : Form
         _forecast.Checked = settings.NotifyForecast;
         _quakePopup.Checked = settings.ShowQuakePopup;
         _eewPopup.Checked = settings.ShowEewPopup;
+        _tsunamiPopup.Checked = settings.ShowTsunamiPopup;
+        _specialPopup.Checked = settings.ShowSpecialPopup;
+        _felt.Checked = settings.ShowFeltReports;
         _sound.Checked = settings.PlaySound;
         SelectValue(_size, settings.StripSize);
         SelectValue(_host, settings.StripHost);
@@ -297,8 +307,8 @@ internal sealed class SettingsForm : Form
             _pref.Focus();
             return;
         }
-        if (!_eewPopup.Checked && !_sound.Checked && MessageBox.Show(this,
-                "緊急地震速報のポップアップと通知音が両方オフです。\n警報が出てもタスクバーの表示が変わるだけなので、気づかないおそれがあります。\n\nこのまま保存しますか？",
+        if (!(_eewPopup.Checked && _tsunamiPopup.Checked) && !_sound.Checked && MessageBox.Show(this,
+                "緊急地震速報か津波のポップアップと、通知音が両方オフです。\n警報が出てもタスクバーの表示が変わるだけなので、気づかないおそれがあります。\n\nこのまま保存しますか？",
                 Program.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         var result = _original with
         {
@@ -311,6 +321,9 @@ internal sealed class SettingsForm : Form
             PlaySound = _sound.Checked,
             ShowQuakePopup = _quakePopup.Checked,
             ShowEewPopup = _eewPopup.Checked,
+            ShowTsunamiPopup = _tsunamiPopup.Checked,
+            ShowSpecialPopup = _specialPopup.Checked,
+            ShowFeltReports = _felt.Checked,
             StripSize = SelectedValue<StripSize>(_size),
             StripPosition = SelectedValue<StripPosition>(_position),
             StripHost = SelectedValue<StripHost>(_host),

@@ -6,9 +6,14 @@ namespace AlertTaskbar;
 
 /// <param name="Areas">塗り分ける区域と震度。</param>
 /// <param name="HomeNote">現在地の横に出す短い文 (例: あと約12秒)。</param>
+/// <param name="Tsunami">海岸線に色を付ける津波の発表。</param>
+/// <param name="LocalCoast">現在地の近くの津波予報区。ここを中心に拡大する。</param>
 internal sealed record MapScene(
     IReadOnlyDictionary<AreaShape, int> Areas, GeoPoint? Epicenter, Municipality? Home,
-    WaveModel? Wave = null, TimeSpan? SinceOrigin = null, string? HomeNote = null);
+    WaveModel? Wave = null, TimeSpan? SinceOrigin = null, string? HomeNote = null, TsunamiReport? Tsunami = null, string? LocalCoast = null)
+{
+    public static readonly IReadOnlyDictionary<AreaShape, int> NoAreas = new Dictionary<AreaShape, int>();
+}
 
 /// <summary>震源・現在地・震度・波の広がりを描く地図。動かない部分は画像に描いておき、毎回使い回す。</summary>
 /// <param name="compact">タスクバー用の小さな地図。文字を省き、震源と現在地の位置関係が分かるように拡大する。</param>
@@ -54,7 +59,7 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         if (epicenter is { } source) DrawEpicenter(g, Point(source), mark);
         if (scene.Home is { } home)
             DrawHome(g, Point(home.Location), epicenter is { } from ? Point(from) : null, compact ? mark : scale, bounds.Size, home.Name, scene.HomeNote);
-        if (!compact) DrawLegend(g, bounds.Size, scale, scene.Wave is not null, epicenter is not null, scene.Epicenter is not null);
+        if (!compact) DrawLegend(g, bounds.Size, scale, scene, epicenter is not null);
         g.Restore(state);
     }
 
@@ -70,6 +75,8 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     {
         var hash = new HashCode();
         foreach (var (area, intensity) in scene.Areas) hash.Add((area.Name, intensity));
+        foreach (var coast in scene.Tsunami?.InEffect ?? []) hash.Add((coast.Name, coast.Grade));
+        hash.Add(scene.LocalCoast);
         var zoom = scene.Wave is null ? Zoom : 1;
         var key = (size, epicenter, scene.Home, hash.ToHashCode(), zoom);
         if (_base is not null && _baseKey == key) return;
@@ -95,6 +102,19 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
                 g.DrawPolygon(border, points);
             }
         }
+        if (scene.Tsunami is { } tsunami) DrawCoasts(g, tsunami, compact ? 3 * scale : 5 * scale);
+    }
+
+    private void DrawCoasts(Graphics g, TsunamiReport tsunami, float width)
+    {
+        // 重いものを後から描いて、境目で隠れないようにする
+        foreach (var coast in tsunami.InEffect.Reverse())
+        {
+            if (CoastCatalog.Default.Find(coast.Name) is not { } shape) continue;
+            using var pen = new Pen(NoticeText.MapColor(coast.Grade).Back, width) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+            foreach (var line in shape.Lines)
+                if (line.Length > 1 && Overlaps(line)) g.DrawLines(pen, Array.ConvertAll(line, p => Point(new GeoPoint(p.Y, p.X))));
+        }
     }
 
     private bool Overlaps((double X, double Y)[] ring)
@@ -111,6 +131,19 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
     private List<GeoPoint> PointsToShow(MapScene scene, GeoPoint? epicenter)
     {
         var points = new List<GeoPoint>();
+        if (scene.Tsunami is { InEffect.Count: > 0 } tsunami)
+        {
+            if (scene is { LocalCoast: { } name, Home: { } here })
+            {
+                // 現在地の近くの海岸が見える大きさにする
+                var reach = compact ? 50 : 110;
+                points.Add(here.Location);
+                points.AddRange(CoastPoints(name).Where(p => Geo.DistanceKm(p, here.Location) < reach));
+                return points;
+            }
+            points.AddRange(tsunami.InEffect.SelectMany(a => CoastPoints(a.Name)));
+            if (points.Count > 0) return points;
+        }
         // 警報の対象に入っていれば、どれだけ離れていても現在地を入れる
         var isHomeTargeted = scene.Home is { } h && catalog.FindArea(h.Area) is { } homeArea && scene.Areas.ContainsKey(homeArea);
         if (epicenter is { } source)
@@ -135,6 +168,9 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         if (points.Count == 0) points.AddRange([new GeoPoint(30.5, 129), new GeoPoint(45.6, 146)]);
         return points;
     }
+
+    private static IEnumerable<GeoPoint> CoastPoints(string name) =>
+        CoastCatalog.Default.Find(name)?.Lines.SelectMany(l => l).Select(p => new GeoPoint(p.Y, p.X)) ?? [];
 
     private void DrawWave(Graphics g, GeoPoint center, double? radiusKm, Color color, float width, int fillAlpha)
     {
@@ -202,13 +238,13 @@ internal sealed class MapView(AreaCatalog catalog, bool compact = false) : IDisp
         g.FillPath(brush, path);
     }
 
-    private static void DrawLegend(Graphics g, Size size, float scale, bool hasWave, bool hasEpicenter, bool knowsEpicenter)
+    private static void DrawLegend(Graphics g, Size size, float scale, MapScene scene, bool showsEpicenter)
     {
-        var items = new List<(string Text, Color Color)>
-        {
-            (hasEpicenter ? "× 震源" : knowsEpicenter ? "震源は地図の範囲外" : "震源は調査中", Color.White),
-        };
-        if (hasWave) items.AddRange([("○ S波（大きな揺れ）", SWave), ("○ P波（小さな揺れ）", PWave)]);
+        List<(string Text, Color Color)> items = scene.Tsunami is { } tsunami
+            ? [.. tsunami.InEffect.Select(a => a.Grade).Distinct().Select(grade => ("━ " + NoticeText.Name(grade), NoticeText.MapColor(grade).Back))]
+            : [(showsEpicenter ? "× 震源" : scene.Epicenter is not null ? "震源は地図の範囲外" : "震源は調査中", Color.White)];
+        if (items.Count == 0) return;
+        if (scene.Wave is not null) items.AddRange([("○ S波（大きな揺れ）", SWave), ("○ P波（小さな揺れ）", PWave)]);
 
         using var font = Palette.Font(11.5f * scale);
         var widths = items.Select(i => g.MeasureString(i.Text, font).Width + 4 * scale).ToArray();

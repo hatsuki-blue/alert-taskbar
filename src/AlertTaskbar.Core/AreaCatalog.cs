@@ -90,7 +90,8 @@ public sealed class AreaCatalog
         foreach (var (pref, station, name) in Airports) _aliases[pref].Add(new Alias(station, Find(pref, name)!));
     }
 
-    private static (double X, double Y)[] DecodeRing(JsonElement ring)
+    /// <summary>1/1000 度単位の差分で書かれた座標の列を読む。</summary>
+    internal static (double X, double Y)[] DecodeRing(JsonElement ring)
     {
         var values = ring.EnumerateArray().Select(v => v.GetInt32()).ToArray();
         var points = new (double X, double Y)[values.Length / 2];
